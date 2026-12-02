@@ -1,0 +1,8 @@
+node_modules
+.git
+.env*
+!.env.example
+tests
+coverage
+docs/superpowers
+.superpowers
