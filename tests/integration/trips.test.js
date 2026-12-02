@@ -237,3 +237,216 @@ describe('POST /trips/:carId/start', () => {
     expect((await request(app).post(`${URL}/bad/start`)).status).toBe(400);
   });
 });
+
+const complete = (carId, body) => request(app).post(`${URL}/${carId}/complete`).send(body);
+
+async function runTrip(car, driver, { mileage, fuelLevel = 50, ...rest } = {}) {
+  expect((await reserve(car._id, driver._id)).status).toBe(201);
+  expect((await request(app).post(`${URL}/${car._id}/start`)).status).toBe(200);
+  return complete(car._id, { mileage, fuelLevel, ...rest });
+}
+
+describe('POST /trips/:carId/complete', () => {
+  it('full flow Free->Reserved->In Use->Free updates car, history and driver', async () => {
+    const car = await makeCar({ mileage: 1000, fuelLevel: 80 });
+    const driver = await makeDriver();
+    const res = await runTrip(car, driver, {
+      mileage: 1150,
+      fuelLevel: 60,
+      location: { type: 'Point', coordinates: [30, 50] },
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.car.status).toBe('Free');
+    expect(res.body.car.history).toBeUndefined();
+    expect(res.body.trip).toMatchObject({
+      startMileage: 1000,
+      endMileage: 1150,
+      startFuelLevel: 80,
+      endFuelLevel: 60,
+      distance: 150,
+      driverSnapshot: { firstName: 'John', lastName: 'Smith', licenseNumber: driver.licenseNumber },
+    });
+
+    const fresh = await Car.findById(car._id);
+    expect(fresh.mileage).toBe(1150);
+    expect(fresh.fuelLevel).toBe(60);
+    expect(fresh.currentRun).toBeNull();
+    expect(fresh.location.coordinates).toEqual([30, 50]);
+    expect(fresh.history).toHaveLength(1);
+    const t = fresh.history[0];
+    expect(String(t.driver)).toBe(String(driver._id));
+    expect(t.startedAt).toBeInstanceOf(Date);
+    expect(t.endedAt).toBeInstanceOf(Date);
+    expect(t.endedAt.getTime()).toBeGreaterThanOrEqual(t.startedAt.getTime());
+    expect(t.distance).toBe(150);
+
+    const d = await Driver.findById(driver._id);
+    expect(d.activeCar).toBeNull();
+    expect(d.tripsCount).toBe(1);
+  });
+
+  it('complete on Reserved car -> 409; on Free car -> 409', async () => {
+    const car = await makeCar();
+    const driver = await makeDriver();
+    let res = await complete(car._id, { mileage: 20000, fuelLevel: 10 });
+    expect(res.status).toBe(409);
+    await reserve(car._id, driver._id);
+    res = await complete(car._id, { mileage: 20000, fuelLevel: 10 });
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).toBe('Cannot complete trip: car is "Reserved", expected "In Use"');
+  });
+
+  it('mileage below startMileage -> 400, car still In Use', async () => {
+    const car = await makeCar({ mileage: 5000 });
+    const driver = await makeDriver();
+    const res = await runTrip(car, driver, { mileage: 4999 });
+    expect(res.status).toBe(400);
+    const fresh = await Car.findById(car._id);
+    expect(fresh.status).toBe('In Use');
+    expect(fresh.history).toHaveLength(0);
+  });
+
+  it('fuelLevel 120 -> 400; missing mileage -> 400; unknown key -> 400', async () => {
+    const car = await makeCar();
+    expect((await complete(car._id, { mileage: 20000, fuelLevel: 120 })).status).toBe(400);
+    expect((await complete(car._id, { fuelLevel: 10 })).status).toBe(400);
+    expect((await complete(car._id, { mileage: 20000, fuelLevel: 10, status: 'Free' })).status).toBe(400);
+    expect(
+      (await complete(car._id, { mileage: 20000, fuelLevel: 10, location: { coordinates: [200, 0] } })).status,
+    ).toBe(400);
+  });
+
+  it('unknown car -> 404; malformed id -> 400', async () => {
+    expect((await complete(new mongoose.Types.ObjectId(), { mileage: 1, fuelLevel: 1 })).status).toBe(404);
+    expect((await complete('bad', { mileage: 1, fuelLevel: 1 })).status).toBe(400);
+  });
+
+  it('driver can reserve again after completion -> 201', async () => {
+    const car = await makeCar();
+    const driver = await makeDriver();
+    expect((await runTrip(car, driver, { mileage: 13000 })).status).toBe(200);
+    expect((await reserve(car._id, driver._id)).status).toBe(201);
+  });
+
+  it('two concurrent completions: exactly one wins, one history entry', async () => {
+    const car = await makeCar();
+    const driver = await makeDriver();
+    await reserve(car._id, driver._id);
+    await request(app).post(`${URL}/${car._id}/start`);
+    const rs = await Promise.all([
+      complete(car._id, { mileage: 13000, fuelLevel: 10 }),
+      complete(car._id, { mileage: 13000, fuelLevel: 10 }),
+    ]);
+    expect(rs.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect((await Car.findById(car._id)).history).toHaveLength(1);
+    expect((await Driver.findById(driver._id)).tripsCount).toBe(1);
+  });
+});
+
+describe('trip queries', () => {
+  it('GET /trips?driverId= returns that driver trips newest first with total', async () => {
+    const a = await makeCar({ mileage: 100 });
+    const b = await makeCar({ mileage: 200 });
+    const driver = await makeDriver();
+    const other = await makeDriver();
+    await runTrip(a, driver, { mileage: 150, fuelLevel: 40 });
+    await new Promise((r) => setTimeout(r, 15));
+    await runTrip(b, driver, { mileage: 260, fuelLevel: 30 });
+    await runTrip(await makeCar(), other, { mileage: 20000 });
+
+    const res = await request(app).get(`${URL}?driverId=${driver._id}`);
+    expect(res.status).toBe(200);
+    expect(res.body.total).toBe(2);
+    expect(res.body.page).toBe(1);
+    expect(res.body.limit).toBe(20);
+    expect(res.body.items).toHaveLength(2);
+    expect(res.body.items[0].car).toMatchObject({
+      _id: String(b._id),
+      vin: b.vin,
+      registrationNumber: b.registrationNumber,
+    });
+    expect(res.body.items[1].car._id).toBe(String(a._id));
+    expect(res.body.items[0]).toMatchObject({
+      distance: 60,
+      startMileage: 200,
+      endMileage: 260,
+      startFuelLevel: 77,
+      endFuelLevel: 30,
+      fuelUsed: 47,
+    });
+    expect(res.body.items[0].tripId).toBeTruthy();
+    expect(res.body.items[0].driver).toMatchObject({ _id: String(driver._id), firstName: 'John' });
+  });
+
+  it('filters by carId and paginates', async () => {
+    const car = await makeCar();
+    const driver = await makeDriver();
+    await runTrip(car, driver, { mileage: 13000 });
+    await runTrip(car, driver, { mileage: 14000 });
+    await runTrip(await makeCar(), driver, { mileage: 20000 });
+    const res = await request(app).get(`${URL}?carId=${car._id}&limit=1&page=2`);
+    expect(res.status).toBe(200);
+    expect(res.body.total).toBe(2);
+    expect(res.body.items).toHaveLength(1);
+  });
+
+  it('GET /trips?from=<future date> -> empty items; invalid date -> 400', async () => {
+    const car = await makeCar();
+    await runTrip(car, await makeDriver(), { mileage: 13000 });
+    const res = await request(app).get(`${URL}?from=2999-01-01T00:00:00Z`);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ items: [], total: 0 });
+    expect((await request(app).get(`${URL}?from=nope`)).status).toBe(400);
+    expect((await request(app).get(`${URL}?to=2999-01-01T00:00:00Z`)).body.total).toBe(1);
+    expect((await request(app).get(`${URL}?driverId=bad`)).status).toBe(400);
+  });
+
+  it('GET /drivers/:id/trips lists only that driver; unknown driver -> 404', async () => {
+    const driver = await makeDriver();
+    await runTrip(await makeCar(), driver, { mileage: 13000 });
+    await runTrip(await makeCar(), await makeDriver(), { mileage: 13000 });
+    const res = await request(app).get(`/api/v1/drivers/${driver._id}/trips`);
+    expect(res.status).toBe(200);
+    expect(res.body.total).toBe(1);
+    expect((await request(app).get(`/api/v1/drivers/${new mongoose.Types.ObjectId()}/trips`)).status).toBe(404);
+  });
+
+  it('GET /drivers/:id/stats after two trips sums distance and duration', async () => {
+    const driver = await makeDriver();
+    await runTrip(await makeCar({ mileage: 100 }), driver, { mileage: 150 });
+    await runTrip(await makeCar({ mileage: 500 }), driver, { mileage: 570 });
+    const res = await request(app).get(`/api/v1/drivers/${driver._id}/stats`);
+    expect(res.status).toBe(200);
+    expect(res.body.tripsCount).toBe(2);
+    expect(res.body.totalDistance).toBe(120);
+    expect(res.body.totalDurationMinutes).toBeGreaterThanOrEqual(0);
+    expect(res.body.totalDurationMinutes).toBeLessThan(1);
+  });
+
+  it('stats for a driver with no trips -> zeros; unknown driver -> 404', async () => {
+    const driver = await makeDriver();
+    const res = await request(app).get(`/api/v1/drivers/${driver._id}/stats`);
+    expect(res.body).toEqual({ tripsCount: 0, totalDistance: 0, totalDurationMinutes: 0 });
+    expect((await request(app).get(`/api/v1/drivers/${new mongoose.Types.ObjectId()}/stats`)).status).toBe(404);
+  });
+});
+
+describe('DELETE /trips/:carId/history/:tripId', () => {
+  it('removes the entry -> 204; unknown tripId -> 404; bad ids -> 400', async () => {
+    const car = await makeCar();
+    const driver = await makeDriver();
+    await runTrip(car, driver, { mileage: 13000 });
+    await runTrip(car, driver, { mileage: 14000 });
+    const before = await Car.findById(car._id);
+    expect(before.history).toHaveLength(2);
+    const tripId = before.history[0]._id;
+
+    const res = await request(app).delete(`${URL}/${car._id}/history/${tripId}`);
+    expect(res.status).toBe(204);
+    expect((await Car.findById(car._id)).history).toHaveLength(1);
+
+    expect((await request(app).delete(`${URL}/${car._id}/history/${tripId}`)).status).toBe(404);
+    expect((await request(app).delete(`${URL}/${car._id}/history/xyz`)).status).toBe(400);
+    expect((await request(app).delete(`${URL}/bad/history/${tripId}`)).status).toBe(400);
+  });
+});

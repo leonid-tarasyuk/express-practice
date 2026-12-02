@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { Car } from '../models/car.model.js';
 import { Driver } from '../models/driver.model.js';
 import { assertTransition, CAR_STATUS } from '../domain/carStatus.js';
-import { NotFoundError, ConflictError } from '../utils/errors.js';
+import { NotFoundError, ConflictError, BadRequestError } from '../utils/errors.js';
 
 const DRIVER_FIELDS = 'firstName lastName licenseNumber';
 
@@ -66,11 +66,14 @@ export async function cancelReservation({ carId }) {
     );
     if (!before) await explainMiss(carId, 'cancel', session);
 
-    await Driver.updateOne(
-      { _id: before.currentRun.driver, activeCar: carId },
-      { $set: { activeCar: null } },
-      { session },
-    );
+    // Guard: a Reserved car without currentRun is inconsistent data; still free the car.
+    if (before.currentRun?.driver) {
+      await Driver.updateOne(
+        { _id: before.currentRun.driver, activeCar: carId },
+        { $set: { activeCar: null } },
+        { session },
+      );
+    }
 
     return Car.findById(carId).select('-history').session(session);
   });
@@ -80,13 +83,14 @@ export async function cancelReservation({ carId }) {
 // The pipeline copies mileage/fuelLevel from the same document in the same write,
 // and leaves currentRun.driver/reservedAt untouched.
 export async function startTrip({ carId }) {
+  const now = new Date(); // same clock as reserve/complete (app time, not server $$NOW)
   const car = await Car.findOneAndUpdate(
     { _id: carId, status: CAR_STATUS.RESERVED },
     [
       {
         $set: {
           status: CAR_STATUS.IN_USE,
-          'currentRun.startedAt': '$$NOW',
+          'currentRun.startedAt': { $literal: now },
           'currentRun.startMileage': '$mileage',
           'currentRun.startFuelLevel': '$fuelLevel',
         },
@@ -98,4 +102,165 @@ export async function startTrip({ carId }) {
     .populate('currentRun.driver', DRIVER_FIELDS);
   if (!car) await explainMiss(carId, 'start');
   return car;
+}
+
+export async function completeTrip({ carId, mileage, fuelLevel, location }) {
+  return withTransaction(async (session) => {
+    const current = await Car.findById(carId).select('-history').session(session);
+    if (!current) throw new NotFoundError('Car', carId);
+    assertTransition('complete', current.status);
+
+    const run = current.currentRun;
+    if (!run?.driver) throw new ConflictError('Car is In Use but has no active run');
+    if (mileage < run.startMileage) {
+      throw new BadRequestError(`mileage ${mileage} is below the trip start mileage ${run.startMileage}`);
+    }
+    const endedAt = new Date();
+    // The tripSchema hook does not run for $push via findOneAndUpdate, so enforce it here.
+    if (run.startedAt && endedAt < run.startedAt) {
+      throw new ConflictError('Trip end time is before its start time (clock skew), retry');
+    }
+
+    const driver = await Driver.findById(run.driver).session(session);
+    if (!driver) throw new NotFoundError('Driver', run.driver);
+
+    const trip = {
+      _id: new mongoose.Types.ObjectId(),
+      driver: driver._id,
+      driverSnapshot: {
+        firstName: driver.firstName,
+        lastName: driver.lastName,
+        licenseNumber: driver.licenseNumber,
+      },
+      reservedAt: run.reservedAt,
+      startedAt: run.startedAt,
+      endedAt,
+      startMileage: run.startMileage,
+      endMileage: mileage,
+      startFuelLevel: run.startFuelLevel,
+      endFuelLevel: fuelLevel,
+      distance: mileage - run.startMileage,
+    };
+
+    const $set = { status: CAR_STATUS.FREE, mileage, fuelLevel };
+    if (location) $set.location = location;
+
+    const car = await Car.findOneAndUpdate(
+      { _id: carId, status: CAR_STATUS.IN_USE },
+      { $set, $push: { history: trip }, $unset: { currentRun: '' } },
+      { session, new: true, runValidators: true },
+    ).select('-history');
+    if (!car) await explainMiss(carId, 'complete', session);
+
+    await Driver.updateOne(
+      { _id: run.driver },
+      { $set: { activeCar: null }, $inc: { tripsCount: 1 } },
+      { session },
+    );
+
+    return { car, trip };
+  });
+}
+
+const toOid = (id) => new mongoose.Types.ObjectId(id);
+
+export async function listTrips({ driverId, carId, from, to, page = 1, limit = 20 }) {
+  const carMatch = {};
+  if (carId) carMatch._id = toOid(carId);
+  if (driverId) carMatch['history.driver'] = toOid(driverId);
+
+  const tripMatch = {};
+  if (driverId) tripMatch['history.driver'] = toOid(driverId);
+  if (from || to) {
+    tripMatch['history.endedAt'] = {};
+    if (from) tripMatch['history.endedAt'].$gte = from;
+    if (to) tripMatch['history.endedAt'].$lte = to;
+  }
+
+  const [result] = await Car.aggregate([
+    { $match: carMatch },
+    { $unwind: '$history' },
+    { $match: tripMatch },
+    { $sort: { 'history.endedAt': -1, 'history._id': -1 } },
+    {
+      $facet: {
+        items: [
+          { $skip: (page - 1) * limit },
+          { $limit: limit },
+          {
+            $lookup: {
+              from: Driver.collection.name,
+              localField: 'history.driver',
+              foreignField: '_id',
+              as: 'driverDoc',
+            },
+          },
+          { $set: { driverDoc: { $first: '$driverDoc' } } },
+          {
+            $project: {
+              _id: 0,
+              tripId: '$history._id',
+              car: { _id: '$_id', vin: '$vin', registrationNumber: '$registrationNumber' },
+              driver: {
+                _id: '$history.driver',
+                firstName: { $ifNull: ['$driverDoc.firstName', '$history.driverSnapshot.firstName'] },
+                lastName: { $ifNull: ['$driverDoc.lastName', '$history.driverSnapshot.lastName'] },
+                licenseNumber: {
+                  $ifNull: ['$driverDoc.licenseNumber', '$history.driverSnapshot.licenseNumber'],
+                },
+              },
+              startedAt: '$history.startedAt',
+              endedAt: '$history.endedAt',
+              startMileage: '$history.startMileage',
+              endMileage: '$history.endMileage',
+              distance: '$history.distance',
+              startFuelLevel: '$history.startFuelLevel',
+              endFuelLevel: '$history.endFuelLevel',
+              fuelUsed: { $subtract: ['$history.startFuelLevel', '$history.endFuelLevel'] },
+            },
+          },
+        ],
+        total: [{ $count: 'n' }],
+      },
+    },
+  ]);
+  return { items: result.items, page, limit, total: result.total[0]?.n ?? 0 };
+}
+
+export async function assertDriverExists(driverId) {
+  if (!(await Driver.exists({ _id: driverId }))) throw new NotFoundError('Driver', driverId);
+}
+
+export async function getDriverStats(driverId) {
+  await assertDriverExists(driverId);
+  const [stats] = await Car.aggregate([
+    { $match: { 'history.driver': toOid(driverId) } },
+    { $unwind: '$history' },
+    { $match: { 'history.driver': toOid(driverId) } },
+    {
+      $group: {
+        _id: null,
+        tripsCount: { $sum: 1 },
+        totalDistance: { $sum: '$history.distance' },
+        totalMs: { $sum: { $subtract: ['$history.endedAt', '$history.startedAt'] } },
+      },
+    },
+    {
+      $project: {
+        _id: 0,
+        tripsCount: 1,
+        totalDistance: 1,
+        totalDurationMinutes: { $divide: ['$totalMs', 60000] },
+      },
+    },
+  ]);
+  return stats ?? { tripsCount: 0, totalDistance: 0, totalDurationMinutes: 0 };
+}
+
+export async function deleteHistoryEntry({ carId, tripId }) {
+  const { matchedCount } = await Car.updateOne(
+    { _id: carId, 'history._id': tripId },
+    { $pull: { history: { _id: tripId } } },
+  );
+  if (matchedCount === 0) throw new NotFoundError('Trip', tripId);
 }

@@ -1,4 +1,15 @@
 import * as service from '../services/driver.service.js';
+import * as tripService from '../services/trip.service.js';
+
+export async function trips(req, res) {
+  const { id } = req.validated.params;
+  await tripService.assertDriverExists(id);
+  res.json(await tripService.listTrips({ ...req.validated.query, driverId: id }));
+}
+
+export async function stats(req, res) {
+  res.json(await tripService.getDriverStats(req.validated.params.id));
+}
 
 export async function list(req, res) {
   res.json(await service.listDrivers(req.validated.query));
