@@ -3,6 +3,9 @@ import request from 'supertest';
 import mongoose from 'mongoose';
 import { createApp } from '../../src/app.js';
 import { startDb, stopDb } from '../setup/db.js';
+import driverRoutes from '../../src/routes/driver.routes.js';
+import carRoutes from '../../src/routes/car.routes.js';
+import tripRoutes from '../../src/routes/trip.routes.js';
 
 const app = createApp();
 
@@ -46,5 +49,63 @@ describe('test db helper', () => {
 
   it('connects mongoose to the in-memory replica set', () => {
     expect(mongoose.connection.readyState).toBe(1);
+  });
+});
+
+// Every method + path actually registered on the routers (mounted under /drivers, /cars, /trips).
+function registeredOperations() {
+  const mounts = [
+    ['/drivers', driverRoutes],
+    ['/cars', carRoutes],
+    ['/trips', tripRoutes],
+  ];
+  const ops = [];
+  for (const [prefix, router] of mounts) {
+    for (const layer of router.stack) {
+      if (!layer.route) continue;
+      const path = (prefix + layer.route.path).replace(/\/$/, '').replace(/:(\w+)/g, '{$1}');
+      for (const method of Object.keys(layer.route.methods)) ops.push(`${method.toUpperCase()} ${path}`);
+    }
+  }
+  return ops.sort();
+}
+
+describe('API documentation', () => {
+  it('GET /api-docs/ serves Swagger UI html', async () => {
+    const res = await request(app).get('/api-docs/');
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toMatch(/text\/html/);
+  });
+
+  it('GET /api-docs.json serves an OpenAPI 3 spec', async () => {
+    const res = await request(app).get('/api-docs.json');
+    expect(res.status).toBe(200);
+    expect(res.body.openapi).toMatch(/^3\./);
+    expect(res.body.servers).toEqual([{ url: '/api/v1' }]);
+  });
+
+  it('documents every registered route and nothing else', async () => {
+    const { body: spec } = await request(app).get('/api-docs.json');
+    const documented = [];
+    for (const [path, item] of Object.entries(spec.paths)) {
+      for (const method of Object.keys(item)) {
+        if (['get', 'post', 'put', 'patch', 'delete'].includes(method)) {
+          documented.push(`${method.toUpperCase()} ${path}`);
+        }
+      }
+    }
+    expect(documented.sort()).toEqual(registeredOperations());
+  });
+
+  it('declares the required tags, schemas and shared responses', async () => {
+    const { body: spec } = await request(app).get('/api-docs.json');
+    expect(spec.tags.map((t) => t.name).sort()).toEqual(['Cars', 'Drivers', 'Trips']);
+    for (const n of ['Car', 'CarCreate', 'CarUpdate', 'Production', 'GeoPoint', 'CurrentRun', 'Trip', 'Driver',
+      'DriverCreate', 'DriverUpdate', 'ReservationRequest', 'CompleteTripRequest', 'Error']) {
+      expect(spec.components.schemas[n], n).toBeDefined();
+    }
+    for (const n of ['BadRequest', 'NotFound', 'Conflict', 'TooManyRequests', 'InternalError']) {
+      expect(spec.components.responses[n].content['application/json'].example, n).toBeDefined();
+    }
   });
 });
