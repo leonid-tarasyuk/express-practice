@@ -245,9 +245,15 @@ describe('cars API', () => {
     const spy = vi
       .spyOn(Car, 'findById')
       .mockImplementationOnce(() => ({ select: async () => ({ status: 'Free', mileage: 0 }) }));
-    const res = await request(app).patch(`${URL}/${car.id}`).send({ status: 'Unavailable' });
-    spy.mockRestore();
+    let res;
+    try {
+      res = await request(app).patch(`${URL}/${car.id}`).send({ status: 'Unavailable' });
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
     expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('CONFLICT');
   });
 
   it('PATCH partial production keeps other production fields', async () => {
@@ -280,10 +286,17 @@ describe('cars API', () => {
 
   it('PUT with currentRun or unknown key -> 400', async () => {
     const car = await seed();
-    const withRun = await request(app).put(`${URL}/${car.id}`).send(valid({ currentRun: null }));
+    const driver = await makeDriver();
+    const withRun = await request(app)
+      .put(`${URL}/${car.id}`)
+      .send(valid({ currentRun: { driver: String(driver._id) } }));
     expect(withRun.status).toBe(400);
-    const unknown = await request(app).put(`${URL}/${car.id}`).send(valid({ bogus: 1 }));
+    expect(withRun.body.error.code).toBe('VALIDATION_ERROR');
+    expect(JSON.stringify(withRun.body.error.details)).toContain('currentRun');
+    const unknown = await request(app).put(`${URL}/${car.id}`).send(valid({ foo: 1 }));
     expect(unknown.status).toBe(400);
+    expect(unknown.body.error.code).toBe('VALIDATION_ERROR');
+    expect(JSON.stringify(unknown.body.error.details)).toContain('foo');
   });
 
   it('POST status Reserved / In Use -> 400 VALIDATION_ERROR', async () => {
