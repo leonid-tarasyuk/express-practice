@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { pagination } from './common.js';
-import { CAR_STATUSES } from '../domain/carStatus.js';
+import { CAR_STATUSES, MANUAL_STATUSES } from '../domain/carStatus.js';
 
 const currentYear = new Date().getFullYear();
 
@@ -35,7 +35,7 @@ const base = {
 export const createCarBody = z
   .object({
     ...base,
-    status: base.status.optional(),
+    status: z.enum(MANUAL_STATUSES).optional(),
     fuelLevel: base.fuelLevel.optional(),
     mileage: base.mileage.optional(),
   })

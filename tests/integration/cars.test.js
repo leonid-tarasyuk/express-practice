@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../../src/app.js';
 import { Car } from '../../src/models/car.model.js';
@@ -219,6 +219,78 @@ describe('cars API', () => {
           },
         ],
       }),
-    ).rejects.toThrow();
+    ).rejects.toThrow(/endedAt/);
+  });
+
+  it('trip hook computes distance on save', async () => {
+    const driver = await makeDriver();
+    const car = await seed({
+      history: [
+        {
+          driver: driver._id,
+          startedAt: new Date('2026-01-01T10:00:00Z'),
+          endedAt: new Date('2026-01-01T11:00:00Z'),
+          startMileage: 100,
+          endMileage: 137,
+          startFuelLevel: 90,
+          endFuelLevel: 80,
+        },
+      ],
+    });
+    expect(car.history[0].distance).toBe(37);
+  });
+
+  it('PATCH returns 409 when the car changes between read and write', async () => {
+    const car = await seed({ status: 'In Service' });
+    const spy = vi
+      .spyOn(Car, 'findById')
+      .mockImplementationOnce(() => ({ select: async () => ({ status: 'Free', mileage: 0 }) }));
+    const res = await request(app).patch(`${URL}/${car.id}`).send({ status: 'Unavailable' });
+    spy.mockRestore();
+    expect(res.status).toBe(409);
+  });
+
+  it('PATCH partial production keeps other production fields', async () => {
+    const car = await seed();
+    const res = await request(app).patch(`${URL}/${car.id}`).send({ production: { color: 'blue' } });
+    expect(res.status).toBe(200);
+    expect(res.body.production).toMatchObject({ make: 'Toyota', model: 'Camry', year: 2021, color: 'blue' });
+  });
+
+  it('GET includeHistory populates currentRun.driver on a Reserved car', async () => {
+    const driver = await makeDriver();
+    const car = await seed({ status: 'Reserved', currentRun: { driver: driver._id } });
+    const res = await request(app).get(`${URL}/${car.id}?includeHistory=true`);
+    expect(res.status).toBe(200);
+    expect(res.body.currentRun.driver.firstName).toBe('John');
+  });
+
+  it('PATCH duplicate vin -> 409 DUPLICATE_KEY', async () => {
+    const a = await seed();
+    const b = await seed();
+    const res = await request(app).patch(`${URL}/${b.id}`).send({ vin: a.vin });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('DUPLICATE_KEY');
+  });
+
+  it('save hook rejects Free with currentRun set', async () => {
+    const driver = await makeDriver();
+    await expect(seed({ status: 'Free', currentRun: { driver: driver._id } })).rejects.toThrow(/currentRun/);
+  });
+
+  it('PUT with currentRun or unknown key -> 400', async () => {
+    const car = await seed();
+    const withRun = await request(app).put(`${URL}/${car.id}`).send(valid({ currentRun: null }));
+    expect(withRun.status).toBe(400);
+    const unknown = await request(app).put(`${URL}/${car.id}`).send(valid({ bogus: 1 }));
+    expect(unknown.status).toBe(400);
+  });
+
+  it('POST status Reserved / In Use -> 400 VALIDATION_ERROR', async () => {
+    for (const status of ['Reserved', 'In Use']) {
+      const res = await request(app).post(URL).send(valid({ status }));
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('VALIDATION_ERROR');
+    }
   });
 });

@@ -64,6 +64,7 @@ const tripSchema = new Schema({
   distance: { type: Number },
 });
 
+// Does not run for $push via findOneAndUpdate: services must compute distance themselves.
 tripSchema.pre('validate', function tripValidate() {
   if (this.startedAt && this.endedAt && this.endedAt < this.startedAt) {
     this.invalidate('endedAt', 'endedAt must not be before startedAt');
