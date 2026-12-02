@@ -10,7 +10,8 @@ export const CAR_STATUS = Object.freeze({
 
 export const CAR_STATUSES = Object.freeze(Object.values(CAR_STATUS));
 
-// action -> statuses in which the trip action is allowed
+// action -> [from, to]: `from` is the only status the action is allowed from,
+// `to` is the status the car ends up in.
 export const TRIP_TRANSITIONS = Object.freeze({
   reserve: Object.freeze(['Free', 'Reserved']),
   cancel: Object.freeze(['Reserved', 'Free']),
@@ -23,14 +24,13 @@ export const MANUAL_STATUSES = Object.freeze(['Free', 'Unavailable', 'In Service
 const LOCKED_BY_TRIP = Object.freeze(['Reserved', 'In Use']);
 
 export function assertTransition(action, currentStatus) {
-  const allowed = TRIP_TRANSITIONS[action];
-  if (!allowed) {
+  const transition = TRIP_TRANSITIONS[action];
+  if (!transition) {
     throw new BadRequestError(`Unknown trip action "${action}"`);
   }
-  if (!allowed.includes(currentStatus)) {
-    throw new ConflictError(
-      `Cannot ${action} trip: car is "${currentStatus}", expected "${allowed.join('" or "')}"`,
-    );
+  const [from] = transition;
+  if (currentStatus !== from) {
+    throw new ConflictError(`Cannot ${action} trip: car is "${currentStatus}", expected "${from}"`);
   }
 }
 
@@ -39,6 +39,6 @@ export function assertManualStatusChange(currentStatus, nextStatus) {
     throw new BadRequestError(`Status "${nextStatus}" cannot be set manually`);
   }
   if (LOCKED_BY_TRIP.includes(currentStatus)) {
-    throw new ConflictError(`Cannot change status: car is "${currentStatus}" by an active trip`);
+    throw new ConflictError(`Cannot change status manually: car is "${currentStatus}" (active run)`);
   }
 }
