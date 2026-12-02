@@ -6,6 +6,7 @@ services:
       - mongo-data:/data/db
     networks:
       - car-sharing-net
+    # Mongo runs without auth: do not publish this port beyond local dev.
     # ports:
     #   - "27017:27017"   # uncomment to connect with Compass
     healthcheck:
@@ -28,6 +29,7 @@ services:
         required: false
     environment:
       NODE_ENV: production
+      PORT: 3000
       MONGO_URI: mongodb://mongo:27017/car-sharing?replicaSet=rs0
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
       RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-60000}
@@ -40,6 +42,7 @@ services:
         condition: service_healthy
     networks:
       - car-sharing-net
+    init: true
     restart: unless-stopped
 
 volumes:

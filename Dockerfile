@@ -5,14 +5,6 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-# Optional: docker build --target test -t car-sharing-test .
-FROM node:22-alpine AS test
-WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci
-COPY . .
-CMD ["npm", "test"]
-
 FROM node:22-alpine AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
