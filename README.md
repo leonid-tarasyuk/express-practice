@@ -1,0 +1,319 @@
+# Car-Sharing REST API
+
+A REST API for a car-sharing service. It manages **cars** and **drivers**, and handles the full trip cycle: reserve a car, start the trip, complete it, or cancel the reservation. Completed trips are kept as history inside the car.
+
+**Stack:** Node.js 22+, Express 5, MongoDB 7 with Mongoose 8, Zod v4 (validation), Vitest + Supertest + mongodb-memory-server (tests), Swagger UI (docs), Docker Compose (app + MongoDB replica set). The project uses JavaScript ES modules.
+
+**API docs (Swagger UI):** <http://localhost:3000/api-docs> (raw OpenAPI JSON at `/api-docs.json`; the source is `src/docs/openapi.yaml`).
+
+## Contents
+
+1. [Architecture](#architecture)
+2. [Data model](#data-model)
+3. [Car state machine](#car-state-machine)
+4. [Concurrency and atomicity](#concurrency-and-atomicity)
+5. [Indexes](#indexes)
+6. [API endpoints](#api-endpoints)
+7. [Error format](#error-format)
+8. [Environment variables](#environment-variables)
+9. [Run with Docker](#run-with-docker)
+10. [Run locally](#run-locally)
+11. [Tests](#tests)
+12. [Theory appendix](#theory-appendix)
+
+## Architecture
+
+The code is split into layers. Each layer only talks to the one below it.
+
+```mermaid
+flowchart TD
+    Client([HTTP client]) --> Routes
+    Routes["routes/<br/>URL + method, attaches validation"] --> Validate["middleware/validate.js<br/>Zod schemas for params, query, body"]
+    Validate --> Controllers["controllers/<br/>read validated input, set HTTP status"]
+    Controllers --> Services["services/<br/>business rules, transactions, queries"]
+    Services --> Models["models/<br/>Mongoose schemas, indexes"]
+    Models --> DB[(MongoDB)]
+    Services -.-> Domain["domain/carStatus.js<br/>allowed state transitions"]
+```
+
+### Folder structure
+
+```
+src/
+  server.js            entry point: connect to MongoDB, listen, graceful shutdown
+  app.js               builds the Express app and wires the middleware
+  config/              env.js (validated env vars), db.js (Mongoose connection)
+  routes/              one router per resource: drivers, cars, trips
+  controllers/         thin HTTP handlers
+  services/            business logic (car, driver, trip)
+  models/              Mongoose models: Car, Driver
+  validation/          Zod schemas (params, query, body)
+  domain/              car statuses and the transition rules
+  middleware/          security, logging, validate, notFound, errorHandler
+  utils/errors.js      AppError, NotFoundError, ConflictError, BadRequestError
+  docs/                openapi.yaml and the Swagger UI setup
+tests/
+  unit/                pure logic tests (state rules, error handler)
+  integration/         HTTP tests against a real in-memory MongoDB replica set
+  setup/db.js          starts MongoMemoryReplSet
+```
+
+### Request lifecycle
+
+Middleware order in `src/app.js`:
+
+1. `helmet` sets security headers.
+2. `cors` allows only the origins in `CORS_ORIGINS`.
+3. `express-rate-limit` limits requests per IP (returns 429 `RATE_LIMITED`).
+4. `express.json` parses the body (limit 100 kb). Bad JSON becomes `INVALID_JSON`.
+5. `morgan` logs the request.
+6. `GET /health` returns `{ "status": "ok" }`. Swagger UI is mounted at `/api-docs`.
+7. `/api/v1/...` goes to the routers. Each route runs `validate(...)` first, which parses and coerces `params`, `query` and `body` with Zod and stores the result in `req.validated`. Invalid input stops here with a 400.
+8. The controller calls a service and sends the response.
+9. If no route matched, `notFound` creates a 404.
+10. `errorHandler` (the last middleware) turns every error into the JSON [error format](#error-format).
+
+**Async errors in Express 5.** Express 5 forwards rejected promises from `async` handlers to the error middleware automatically. That is why the controllers are plain `async` functions with no `try/catch` and no `asyncHandler` wrapper (Express 4 needed one). A thrown `NotFoundError` in a service reaches `errorHandler` by itself.
+
+## Data model
+
+### Car (collection `cars`)
+
+| Field | Type | Notes |
+|---|---|---|
+| `vin` | String | required, unique, uppercase, 17 characters (no I, O, Q) |
+| `registrationNumber` | String | required, unique, uppercase |
+| `production` | sub-schema | `make`, `model`, `year` (1990 to next year) are required; `color`, `manufacturedAt` optional |
+| `status` | String enum | `Free` (default), `Reserved`, `In Use`, `Unavailable`, `In Service` |
+| `fuelLevel` | Number | 0 to 100, default 100 |
+| `mileage` | Number | >= 0, default 0 |
+| `location` | GeoJSON Point | `{ type: "Point", coordinates: [lng, lat] }`, required |
+| `currentRun` | sub-schema or `null` | present only while `Reserved` or `In Use`: `driver` (ObjectId), `reservedAt`, `startedAt`, `startMileage`, `startFuelLevel` |
+| `history` | array of trips | completed trips, see below |
+| `createdAt`, `updatedAt` | Date | Mongoose timestamps |
+
+A **trip** in `history` has its own `_id` (so one trip can be addressed and deleted), `driver` (ObjectId), `driverSnapshot` (`firstName`, `lastName`, `licenseNumber`), `reservedAt`, `startedAt`, `endedAt`, `startMileage`, `endMileage`, `startFuelLevel`, `endFuelLevel` and `distance` (`endMileage - startMileage`).
+
+A `pre('save')` hook keeps `status` and `currentRun` consistent: a `Reserved` or `In Use` car must have a `currentRun`, any other car must not. (Hooks do not run for `findOneAndUpdate`, so the services keep this consistent themselves.)
+
+### Driver (collection `drivers`)
+
+| Field | Type | Notes |
+|---|---|---|
+| `licenseNumber` | String | required, unique, uppercase, 5 to 20 characters of `A-Z 0-9 -` |
+| `firstName`, `lastName` | String | required, 2 to 50 characters |
+| `email` | String | required, unique, lowercase |
+| `phone` | String | optional, E.164 (`+` and 8 to 15 digits) |
+| `dateOfBirth` | Date | required, driver must be at least 18 |
+| `licenseExpiresAt` | Date | required, an expired license cannot book |
+| `isBlocked` | Boolean | default `false`, a blocked driver cannot book |
+| `activeCar` | ObjectId (ref `Car`) or `null` | set while the driver has a reservation or a trip. Managed by the system, clients cannot write it |
+| `tripsCount` | Number | managed by the system |
+| `fullName` | virtual | `firstName + " " + lastName` |
+
+### Embedded vs referenced
+
+- **Trip history is embedded in the car.** The assignment says a car contains its trip history. Trips are always read together with their car and are only ever appended to one car. Embedding also means a completed trip is written in the same atomic update as the car's new status. The trade-off: the array grows over time (a document is limited to 16 MB), so for a very large fleet a separate `trips` collection would be the next step. List and detail endpoints exclude `history` by default (`select('-history')`).
+- **The driver is referenced by ObjectId** (`history.driver`, `currentRun.driver`, `Driver.activeCar`). A driver is an independent entity with its own lifecycle and is shared by many cars, so duplicating it into every trip would make updates hard.
+- **A `driverSnapshot` is stored in each trip.** If a driver is later renamed or deleted, the old trip still shows who drove. Trip queries use the live driver when it exists and fall back to the snapshot.
+
+## Car state machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> Free
+    Free --> Reserved: reserve
+    Reserved --> Free: cancel
+    Reserved --> InUse: start
+    InUse --> Free: complete
+    Free --> Unavailable: manual PATCH/PUT
+    Free --> InService: manual PATCH/PUT
+    Unavailable --> Free: manual
+    InService --> Free: manual
+    state "In Use" as InUse
+    state "In Service" as InService
+```
+
+- `Free`, `Reserved` and `In Use` change only through the trip endpoints (`reserve`, `cancel`, `start`, `complete`).
+- `Unavailable` and `In Service` are set manually through `PATCH`/`PUT /cars/:id`. A manual change is refused (409) while the car is `Reserved` or `In Use`.
+- A car that is `Reserved` or `In Use` cannot be deleted.
+- Any trip action from the wrong state returns 409 `CONFLICT`. The rules live in `src/domain/carStatus.js`.
+
+A driver may hold only one car at a time (`activeCar`). A blocked driver or a driver with an expired license cannot reserve.
+
+## Concurrency and atomicity
+
+Two clients can try to book the same car at the same moment, so the trip operations must be race-safe.
+
+| Operation | Documents touched | How it is made safe |
+|---|---|---|
+| `reserve` | car + driver | transaction + conditional writes |
+| `cancel` | car + driver | transaction + conditional writes |
+| `complete` | car + driver | transaction + conditional writes |
+| `start` | car only | one atomic update pipeline, no transaction |
+
+**Conditional updates.** Every write states the state it expects in its filter, for example the car update in `reserve` is `findOneAndUpdate({ _id, status: 'Free' }, ...)` and the driver claim is `findOneAndUpdate({ _id, activeCar: null }, ...)`. MongoDB checks the filter and applies the change as one atomic step on that document, so two concurrent reservations cannot both succeed: one matches, the other gets `null` and the service answers 409.
+
+**Transactions.** `reserve`, `cancel` and `complete` change two documents (the car and the driver). One atomic update cannot cover two documents, so they run in a multi-document transaction through `mongoose.connection.transaction(...)`. Either both changes commit or neither does. This helper also retries the whole function when MongoDB reports a `TransientTransactionError` (for example a write conflict between two transactions) and retries an uncertain commit. Other errors, such as our own 404 or 409, abort the transaction and are rethrown unchanged.
+
+**`start` needs no transaction.** It only changes the car. It is a single `findOneAndUpdate` with an aggregation-pipeline update. The pipeline copies the car's current `mileage` and `fuelLevel` into `currentRun` in the same write, so the values it records cannot be stale.
+
+**Why a replica set.** MongoDB transactions work only on a replica set (or a sharded cluster), not on a standalone server. That is why `docker-compose.yml` starts `mongod --replSet rs0` and initialises it in the health check, and why the integration tests use `MongoMemoryReplSet`. The integration test `concurrency.test.js` fires parallel requests at the same car and checks that exactly one wins.
+
+## Indexes
+
+Declared with `schema.index()` or `unique: true` in the models (`autoIndex` is on).
+
+| Collection | Index | Serves |
+|---|---|---|
+| cars | `vin` unique | duplicate VIN protection (409 `DUPLICATE_KEY`) |
+| cars | `registrationNumber` unique | duplicate plate protection |
+| cars | `location` `2dsphere` | `GET /cars?near=lng,lat` (`$nearSphere`) |
+| cars | `{ status: 1, fuelLevel: -1 }` | listing free cars and filtering by `status` and `minFuel` |
+| cars | `{ production.make: 1, production.model: 1 }` | filter by `make` / `model` |
+| cars | `currentRun.driver` (sparse) | finding the car a driver is currently using |
+| cars | `history.driver` (multikey) | trip queries and stats per driver |
+| drivers | `licenseNumber` unique | duplicate license protection |
+| drivers | `email` unique | duplicate email protection |
+| drivers | `{ lastName: 1, firstName: 1 }` | the default driver list sort order |
+| drivers | `activeCar` | the `hasActiveTrip` filter |
+
+## API endpoints
+
+Base path: `/api/v1`. Lists accept `page` (default 1) and `limit` (default 20, max 100) and return `{ items, page, limit, total }`. Full request and response schemas are in Swagger UI.
+
+### Drivers
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/drivers` | List. Filters: `search`, `isBlocked`, `hasActiveTrip` |
+| GET | `/drivers/:id` | Get one |
+| GET | `/drivers/:id/trips` | Trip history of the driver (`from`, `to`, paging) |
+| GET | `/drivers/:id/stats` | `tripsCount`, `totalDistance`, `totalDurationMinutes` |
+| POST | `/drivers` | Create (201) |
+| PATCH | `/drivers/:id` | Partial update |
+| PUT | `/drivers/:id` | Replace client-managed fields (omitted `phone` is cleared) |
+| DELETE | `/drivers/:id` | Delete (204). 409 if the driver has an active reservation or trip |
+
+### Cars
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/cars` | List. Filters: `status` (comma list), `make`, `model`, `minFuel`, `minYear`, `maxYear`, `maxMileage`, `near=lng,lat` with `maxDistance` (metres, default 5000), `sort` (`mileage`, `fuelLevel`, `createdAt`, each with optional `-`) |
+| GET | `/cars/:id` | Get one. `?includeHistory=true` adds the trip history with driver names |
+| POST | `/cars` | Create (201) |
+| PATCH | `/cars/:id` | Partial update (`production` may be partial) |
+| PUT | `/cars/:id` | Replace client-managed fields (`currentRun` and `history` are never touched) |
+| DELETE | `/cars/:id` | Delete (204). 409 if `Reserved` or `In Use` |
+
+Note on `near`: MongoDB cannot count documents for `$nearSphere`, so with `near` the returned `total` equals the size of the current page, not the number of all matching cars. Results are ordered by distance.
+
+Mileage can never decrease through `PATCH`/`PUT`. Client bodies are validated with `.strict()`, so unknown fields and system-managed fields (`currentRun`, `history`, `activeCar`, `tripsCount`) are rejected with 400.
+
+### Trips
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/trips/reservations` | Reserve a car. Body `{ carId, driverId }` (201) |
+| DELETE | `/trips/reservations/:carId` | Cancel the reservation |
+| POST | `/trips/:carId/start` | Start the trip (`Reserved` to `In Use`) |
+| POST | `/trips/:carId/complete` | Finish. Body `{ mileage, fuelLevel, location? }`. Returns `{ car, trip }` |
+| GET | `/trips` | Trip history across all cars. Filters: `driverId`, `carId`, `from`, `to` (by `endedAt`), newest first |
+| DELETE | `/trips/:carId/history/:tripId` | Remove one history entry (204) |
+
+### Other
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/health` | `{ "status": "ok" }`, used by the Docker health check |
+| GET | `/api-docs` | Swagger UI |
+| GET | `/api-docs.json` | OpenAPI document |
+
+## Error format
+
+Every error uses the same shape:
+
+```json
+{ "error": { "status": 409, "code": "CONFLICT", "message": "Cannot reserve trip: car is \"Reserved\", expected \"Free\"" } }
+```
+
+`details` is present only for validation errors (a list of `{ path, message }`).
+
+| Code | Status | When |
+|---|---|---|
+| `VALIDATION_ERROR` | 400 | Zod validation failed, Mongoose validation or cast error, business input error (e.g. mileage below start) |
+| `INVALID_JSON` | 400 | malformed JSON body |
+| `NOT_FOUND` | 404 | unknown resource or route |
+| `CONFLICT` | 409 | wrong state for the action, driver cannot book, concurrent change |
+| `DUPLICATE_KEY` | 409 | unique index violation (MongoDB error 11000) |
+| `RATE_LIMITED` | 429 | too many requests |
+| `INTERNAL_ERROR` | 500 | anything unexpected (message hidden in production) |
+
+## Environment variables
+
+Read and validated at start-up in `src/config/env.js`. The app exits with a clear message if a required one is missing. A template is in `.env.example`.
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `NODE_ENV` | no | `development` | `development`, `production` or `test` |
+| `PORT` | no | `3000` | HTTP port of the app |
+| `MONGO_URI` | yes | none | MongoDB connection string. Must point to a replica set (transactions) |
+| `CORS_ORIGINS` | yes | none | comma-separated list of allowed origins |
+| `RATE_LIMIT_WINDOW_MS` | yes | none | rate-limit window in milliseconds |
+| `RATE_LIMIT_MAX` | yes | none | max requests per IP per window |
+| `LOG_LEVEL` | no | `dev` | morgan log format (`dev`, `combined`, ...) |
+
+With Docker Compose you need no `.env`: compose supplies defaults (`CORS_ORIGINS=http://localhost:3000`, `RATE_LIMIT_WINDOW_MS=60000`, `RATE_LIMIT_MAX=100`, `LOG_LEVEL=combined`) and always sets `MONGO_URI` to `mongodb://mongo:27017/car-sharing?replicaSet=rs0`. If a `.env` file exists, compose honours it. Inside the container `PORT` is fixed to 3000; the `PORT` variable only changes the **host** port (`${PORT:-3000}:3000`).
+
+## Run with Docker
+
+Requires Docker with Compose v2.
+
+```bash
+docker compose up --build -d     # build and start the API and MongoDB
+docker compose ps                # both services should become "healthy"
+curl http://localhost:3000/health
+# open http://localhost:3000/api-docs
+docker compose logs -f api       # follow logs
+docker compose down              # stop (add -v to also delete the database volume)
+```
+
+What compose sets up:
+
+- **mongo** (`mongo:7`) runs as a one-node replica set `rs0`. Its health check runs `rs.initiate(...)` on first start and reports healthy once the node is PRIMARY.
+- **api** is built from the multi-stage `Dockerfile` (a `deps` stage installs production dependencies with `npm ci --omit=dev`; the small `node:22-alpine` runtime stage copies only `node_modules` and `src`, and runs as the non-root `node` user). It starts only after Mongo is healthy (`depends_on: condition: service_healthy`) and has its own `HEALTHCHECK` on `/health`.
+- Data is stored in the named volume `mongo-data`. Both containers share a private network. MongoDB is **not published** to the host and runs **without authentication**, so this setup is for local development only. To use Compass, uncomment the `ports` lines in `docker-compose.yml`.
+
+## Run locally
+
+Requires Node.js 22 or newer and a MongoDB **replica set** (for transactions).
+
+```bash
+npm ci
+cp .env.example .env     # then edit if needed
+```
+
+Start a local one-node replica set, for example with Docker:
+
+```bash
+docker run -d --name mongo-rs -p 27017:27017 mongo:7 --replSet rs0 --bind_ip_all
+docker exec mongo-rs mongosh --eval "rs.initiate({_id:'rs0',members:[{_id:0,host:'localhost:27017'}]})"
+```
+
+Then set `MONGO_URI=mongodb://localhost:27017/car-sharing?replicaSet=rs0` in `.env` and run:
+
+```bash
+npm run dev      # node --watch, loads .env
+# or
+npm start        # plain node, needs the variables in the environment
+```
+
+## Tests
+
+```bash
+npm test                  # all tests
+npm run test:unit         # unit tests only
+npm run test:integration  # integration tests only
+```
+
+Integration tests start an in-memory MongoDB **replica set** with `mongodb-memory-server` (`MongoMemoryReplSet`), so no database needs to be installed or running. The first run downloads a MongoDB binary, which can take a while. The tests cover CRUD, validation, geo queries, the full trip lifecycle, error format and concurrent reservations.
