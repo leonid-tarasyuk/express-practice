@@ -43,6 +43,19 @@ x-fixtures:
     currentRun: null
     createdAt: '2026-01-10T09:00:00.000Z'
     updatedAt: '2026-01-10T09:00:00.000Z'
+  carAfterTrip: &carAfterTrip
+    _id: 665f1c2e8a1b2c3d4e5f6a7b
+    id: 665f1c2e8a1b2c3d4e5f6a7b
+    vin: 1HGCM82633A004352
+    registrationNumber: AB1234CD
+    production: { make: Toyota, model: Corolla, year: 2022, color: white }
+    status: Free
+    fuelLevel: 71
+    mileage: 12042.5
+    location: { type: Point, coordinates: [27.57, 53.91] }
+    currentRun: null
+    createdAt: '2026-01-10T09:00:00.000Z'
+    updatedAt: '2026-01-11T09:00:00.000Z'
   carReserved: &carReserved
     _id: 665f1c2e8a1b2c3d4e5f6a7b
     id: 665f1c2e8a1b2c3d4e5f6a7b
@@ -230,14 +243,17 @@ paths:
       tags: [Cars]
       summary: Replace a car
       description: |
-        Replaces the client-managed fields (same body and rules as create). `currentRun` and `history`
-        are never touched. `mileage` cannot decrease and `status` rules are the same as for PATCH.
+        Replaces the client-managed fields. `vin`, `registrationNumber`, `production` and `location` are
+        required, and `production` is replaced as a whole (an omitted `production.color` or
+        `manufacturedAt` is dropped). Unlike on create, no defaults apply: an omitted `status`,
+        `fuelLevel` or `mileage` keeps its current value. `currentRun` and `history` are never touched.
+        `mileage` cannot decrease and `status` rules are the same as for PATCH.
       operationId: replaceCar
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/CarCreate' }
+            schema: { $ref: '#/components/schemas/CarReplace' }
             example:
               vin: 1HGCM82633A004352
               registrationNumber: AB1234CD
@@ -368,14 +384,15 @@ paths:
       tags: [Drivers]
       summary: Replace a driver
       description: |
-        Same body as create. An omitted `phone` is cleared; an omitted `isBlocked` is kept.
-        `activeCar` and `tripsCount` are untouched.
+        Required fields are the same as on create. An omitted `phone` is cleared and an omitted `isBlocked`
+        keeps its current value (the `false` default applies to create only). `activeCar` and `tripsCount`
+        are untouched.
       operationId: replaceDriver
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/DriverCreate' }
+            schema: { $ref: '#/components/schemas/DriverReplace' }
             example:
               licenseNumber: AB-123456
               firstName: Ivan
@@ -578,7 +595,7 @@ paths:
                 properties:
                   car: { $ref: '#/components/schemas/Car' }
                   trip: { $ref: '#/components/schemas/Trip' }
-              example: { car: *carFree, trip: *trip }
+              example: { car: *carAfterTrip, trip: *trip }
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
@@ -634,7 +651,7 @@ components:
     CarStatusFilter:
       name: status
       in: query
-      description: Comma-separated list of statuses, e.g. `Free,Reserved`.
+      description: 'Comma-separated list of statuses. Allowed values: `Free`, `Reserved`, `In Use`, `Unavailable`, `In Service`. Example: `Free,Reserved`.'
       schema: { type: string }
       example: Free,Reserved
     Make:
@@ -818,6 +835,7 @@ components:
                   message: { type: string }
     GeoPoint:
       type: object
+      additionalProperties: false
       required: [coordinates]
       properties:
         type: { type: string, enum: [Point], default: Point }
@@ -830,12 +848,13 @@ components:
           example: [27.5615, 53.9045]
     Production:
       type: object
+      additionalProperties: false
       required: [make, model, year]
       properties:
         make: { type: string, minLength: 1, example: Toyota }
         model: { type: string, minLength: 1, example: Corolla }
         year: { type: integer, minimum: 1990, description: Up to next calendar year., example: 2022 }
-        color: { type: string, example: white }
+        color: { type: string, minLength: 1, example: white }
         manufacturedAt: { type: string, format: date-time }
     DriverRef:
       type: object
@@ -941,9 +960,25 @@ components:
           description: 17 characters, no I, O or Q. Lower case is upper-cased.
         registrationNumber: { type: string, minLength: 1 }
         production: { $ref: '#/components/schemas/Production' }
-        status: { type: string, enum: [Free, Unavailable, In Service], default: Free }
-        fuelLevel: { type: number, minimum: 0, maximum: 100, default: 100 }
-        mileage: { type: number, minimum: 0, default: 0 }
+        status: { type: string, enum: [Free, Unavailable, In Service], default: Free, description: Defaults to `Free`. }
+        fuelLevel: { type: number, minimum: 0, maximum: 100, default: 100, description: Defaults to 100. }
+        mileage: { type: number, minimum: 0, default: 0, description: Defaults to 0. }
+        location: { $ref: '#/components/schemas/GeoPoint' }
+    CarReplace:
+      type: object
+      additionalProperties: false
+      description: Body of PUT. Same fields as CarCreate but with no defaults; omitted optional fields keep their current value.
+      required: [vin, registrationNumber, production, location]
+      properties:
+        vin:
+          type: string
+          pattern: '^[A-HJ-NPR-Z0-9]{17}$'
+          description: 17 characters, no I, O or Q. Lower case is upper-cased.
+        registrationNumber: { type: string, minLength: 1 }
+        production: { $ref: '#/components/schemas/Production' }
+        status: { type: string, enum: [Free, Unavailable, In Service], description: Omitted keeps the current status. }
+        fuelLevel: { type: number, minimum: 0, maximum: 100, description: Omitted keeps the current value. }
+        mileage: { type: number, minimum: 0, description: Omitted keeps the current value; must not decrease. }
         location: { $ref: '#/components/schemas/GeoPoint' }
     CarUpdate:
       type: object
@@ -961,7 +996,7 @@ components:
           properties:
             make: { type: string, minLength: 1 }
             model: { type: string, minLength: 1 }
-            year: { type: integer, minimum: 1990 }
+            year: { type: integer, minimum: 1990, description: Up to next calendar year. }
             color: { type: string, minLength: 1 }
             manufacturedAt: { type: string, format: date-time }
         status: { type: string, enum: [Free, Unavailable, In Service] }
@@ -1009,7 +1044,21 @@ components:
         phone: { type: string, pattern: '^\+[1-9]\d{7,14}$', description: E.164 format. }
         dateOfBirth: { type: string, format: date, description: The driver must be at least 18. }
         licenseExpiresAt: { type: string, format: date }
-        isBlocked: { type: boolean, default: false }
+        isBlocked: { type: boolean, default: false, description: Defaults to false. }
+    DriverReplace:
+      type: object
+      additionalProperties: false
+      description: Body of PUT. Same fields as DriverCreate; an omitted `phone` is cleared and an omitted `isBlocked` keeps its current value (no default).
+      required: [licenseNumber, firstName, lastName, email, dateOfBirth, licenseExpiresAt]
+      properties:
+        licenseNumber: { type: string, pattern: '^[A-Za-z0-9-]{5,20}$', description: Stored upper-cased. }
+        firstName: { type: string, minLength: 2, maxLength: 50 }
+        lastName: { type: string, minLength: 2, maxLength: 50 }
+        email: { type: string, format: email }
+        phone: { type: string, pattern: '^\+[1-9]\d{7,14}$', description: E.164 format. Omitted clears the stored phone. }
+        dateOfBirth: { type: string, format: date, description: The driver must be at least 18. }
+        licenseExpiresAt: { type: string, format: date }
+        isBlocked: { type: boolean, description: Omitted keeps the current value. }
     DriverUpdate:
       type: object
       additionalProperties: false
@@ -1025,6 +1074,7 @@ components:
         isBlocked: { type: boolean }
     DriverStats:
       type: object
+      required: [tripsCount, totalDistance, totalDurationMinutes]
       properties:
         tripsCount: { type: integer }
         totalDistance: { type: number }
