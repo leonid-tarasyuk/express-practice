@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 import request from 'supertest';
 import mongoose from 'mongoose';
 import jwt from 'jsonwebtoken';
@@ -117,6 +117,16 @@ describe('POST /auth/login and GET /auth/me', () => {
     expect(wrong.body.error.message).toBe(unknown.body.error.message);
   });
 
+  it('the Bearer scheme is case-insensitive', async () => {
+    const body = creds();
+    await register(body);
+    const { token } = (await login(body)).body;
+    for (const scheme of ['bearer', 'BEARER', 'Bearer']) {
+      const res = await request(app).get(`${AUTH}/me`).set('Authorization', `${scheme} ${token}`);
+      expect(res.status, scheme).toBe(200);
+    }
+  });
+
   it('/me without a token -> 401 UNAUTHORIZED', async () => {
     const res = await request(app).get(`${AUTH}/me`);
     expect(res.status).toBe(401);
@@ -181,6 +191,39 @@ describe('role-based access', () => {
     expect((await request(app).patch(`/api/v1/drivers/${driver._id}`).set(header).send({ firstName: 'Zed' })).status).toBe(403);
     expect((await request(app).delete(`/api/v1/drivers/${driver._id}`).set(header)).status).toBe(403);
     expect((await request(app).delete(`/api/v1/cars/${car._id}`).set(header)).status).toBe(403);
+  });
+
+  it('driver token on POST/PUT/PATCH cars and drivers -> 403 FORBIDDEN, nothing changes', async () => {
+    const header = await authHeader('driver');
+    const driver = await makeDriver();
+    const car = await makeCar();
+    const driverBody = {
+      licenseNumber: 'NEW-12345',
+      firstName: 'New',
+      lastName: 'Person',
+      email: 'new.person@example.com',
+      dateOfBirth: '1990-01-01',
+      licenseExpiresAt: '2099-01-01',
+    };
+    const carsBefore = await Car.find().lean();
+    const driversBefore = await Driver.find().lean();
+
+    const attempts = [
+      request(app).post('/api/v1/cars').send(carBody()),
+      request(app).put(`/api/v1/cars/${car._id}`).send(carBody()),
+      request(app).patch(`/api/v1/cars/${car._id}`).send({ mileage: 999 }),
+      request(app).post('/api/v1/drivers').send(driverBody),
+      request(app).put(`/api/v1/drivers/${driver._id}`).send(driverBody),
+      request(app).patch(`/api/v1/drivers/${driver._id}`).send({ firstName: 'Zed' }),
+    ];
+    for (const attempt of attempts) {
+      const res = await attempt.set(header);
+      expect(res.status, `${res.req.method} ${res.req.path}`).toBe(403);
+      expect(res.body.error.code).toBe('FORBIDDEN');
+    }
+
+    expect(await Car.find().lean()).toEqual(carsBefore);
+    expect(await Driver.find().lean()).toEqual(driversBefore);
   });
 });
 
@@ -332,6 +375,34 @@ describe('PATCH /auth/users/:id (admin)', () => {
     expect((await User.findById(user._id)).driver).toBeNull();
   });
 
+  it('demoting the only admin (itself) -> 409, role unchanged', async () => {
+    const adminId = jwt.decode(admin.Authorization.split(' ')[1]).sub;
+    const res = await patch(adminId, { role: 'driver' });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('CONFLICT');
+    expect((await User.findById(adminId)).role).toBe('admin');
+    // Other changes to the last admin are fine.
+    expect((await patch(adminId, { role: 'admin' })).status).toBe(200);
+  });
+
+  it('with two admins, demoting one -> 200', async () => {
+    await patch(user._id, { role: 'admin' });
+    const res = await patch(user._id, { role: 'driver' });
+    expect(res.status).toBe(200);
+    expect(res.body.role).toBe('driver');
+  });
+
+  it('two admins demoting each other in parallel -> exactly one succeeds, one admin remains', async () => {
+    const adminId = jwt.decode(admin.Authorization.split(' ')[1]).sub;
+    await patch(user._id, { role: 'admin' });
+    const results = await Promise.all([
+      patch(adminId, { role: 'driver' }),
+      patch(user._id, { role: 'driver' }),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(await User.countDocuments({ role: 'admin' })).toBe(1);
+  });
+
   it('strict body: unknown fields, bad role, empty body -> 400', async () => {
     expect((await patch(user._id, { email: 'x@example.com' })).status).toBe(400);
     expect((await patch(user._id, { role: 'root' })).status).toBe(400);
@@ -350,6 +421,19 @@ describe('ensureAdmin (startup bootstrap)', () => {
     const res = await login({ email: 'boss@example.com', password: 'admin1234' });
     expect(res.status).toBe(200);
     expect(jwt.decode(res.body.token).role).toBe('admin');
+  });
+
+  it('retries a duplicate-key race at most once, then rethrows', async () => {
+    const dup = Object.assign(new Error('E11000 duplicate key'), { code: 11000 });
+    const findOne = vi.spyOn(User, 'findOne').mockResolvedValue(null);
+    const create = vi.spyOn(User, 'create').mockRejectedValue(dup);
+    try {
+      await expect(ensureAdmin({ email: 'race@example.com', password: 'admin1234' })).rejects.toBe(dup);
+      expect(create).toHaveBeenCalledTimes(2);
+    } finally {
+      findOne.mockRestore();
+      create.mockRestore();
+    }
   });
 
   it('an existing admin keeps its password', async () => {

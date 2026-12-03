@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import config from '../config/env.js';
@@ -56,26 +57,51 @@ export async function getUser(id) {
   return user;
 }
 
-export async function updateUser(id, { role, driverId }) {
-  const user = await User.findById(id);
-  if (!user) throw new NotFoundError('User', id);
+// Every demotion of an admin writes this one document inside its transaction. Two concurrent
+// demotions therefore hit a write conflict; the transaction helper retries the loser, which then
+// sees the other's committed change. Without it, each could count the other as the remaining admin.
+const ADMIN_GUARD_ID = 'last-admin-guard';
+const locks = () => mongoose.connection.collection('locks');
 
-  if (driverId !== undefined && driverId !== null) {
-    if (!(await Driver.exists({ _id: driverId }))) throw new NotFoundError('Driver', driverId);
-    const owner = await User.exists({ driver: driverId, _id: { $ne: user._id } });
-    if (owner) throw new ConflictError('Driver is already linked to another user');
+async function ensureAdminGuard() {
+  try {
+    await locks().updateOne({ _id: ADMIN_GUARD_ID }, { $setOnInsert: { v: 0 } }, { upsert: true });
+  } catch (err) {
+    if (err?.code !== 11000) throw err; // created concurrently: fine
   }
+}
 
-  if (role !== undefined) user.role = role;
-  if (driverId !== undefined) user.driver = driverId;
-  // A concurrent link of the same driver still fails on the unique index (409 DUPLICATE_KEY).
-  return user.save();
+export async function updateUser(id, { role, driverId }) {
+  const demoting = role !== undefined && role !== ROLE.ADMIN;
+  if (demoting) await ensureAdminGuard();
+
+  return mongoose.connection.transaction(async (session) => {
+    const user = await User.findById(id).session(session);
+    if (!user) throw new NotFoundError('User', id);
+
+    if (demoting && user.role === ROLE.ADMIN) {
+      await locks().updateOne({ _id: ADMIN_GUARD_ID }, { $inc: { v: 1 } }, { session });
+      const others = await User.countDocuments({ role: ROLE.ADMIN, _id: { $ne: user._id } }).session(session);
+      if (others === 0) throw new ConflictError('Cannot remove the last admin');
+    }
+
+    if (driverId !== undefined && driverId !== null) {
+      if (!(await Driver.exists({ _id: driverId }).session(session))) throw new NotFoundError('Driver', driverId);
+      const owner = await User.exists({ driver: driverId, _id: { $ne: user._id } }).session(session);
+      if (owner) throw new ConflictError('Driver is already linked to another user');
+    }
+
+    if (role !== undefined) user.role = role;
+    if (driverId !== undefined) user.driver = driverId;
+    // A concurrent link of the same driver still fails on the unique index (409 DUPLICATE_KEY).
+    return user.save({ session });
+  });
 }
 
 // Startup bootstrap from ADMIN_EMAIL / ADMIN_PASSWORD. Idempotent: an existing admin is left as is.
 // A non-admin user with that email is promoted AND gets ADMIN_PASSWORD, so whoever registered the
 // address first cannot keep a password of their own on an admin account.
-export async function ensureAdmin({ email, password }) {
+export async function ensureAdmin({ email, password }, { retries = 1 } = {}) {
   const normalized = email.trim().toLowerCase();
   const user = await User.findOne({ email: normalized });
   if (!user) {
@@ -83,8 +109,8 @@ export async function ensureAdmin({ email, password }) {
       await User.create({ email: normalized, password, role: ROLE.ADMIN });
       return 'created';
     } catch (err) {
-      // Another instance created it at the same moment: check again.
-      if (err?.code === 11000) return ensureAdmin({ email, password });
+      // Another instance created it at the same moment: check again, at most `retries` times.
+      if (err?.code === 11000 && retries > 0) return ensureAdmin({ email, password }, { retries: retries - 1 });
       throw err;
     }
   }

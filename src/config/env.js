@@ -9,7 +9,7 @@ const optional = (schema) => z.preprocess((v) => (v === '' ? undefined : v), sch
 // jsonwebtoken reads a numeric *string* as milliseconds, so plain digits become a number (seconds).
 const expiresIn = z
   .string()
-  .regex(/^\d+(s|m|h|d)?$/, 'JWT_EXPIRES_IN must be seconds or a number with s, m, h or d (e.g. 15m, 1h)')
+  .regex(/^[1-9]\d*(s|m|h|d)?$/, 'JWT_EXPIRES_IN must be at least 1: seconds or a number with s, m, h or d (e.g. 15m, 1h)')
   .transform((v) => (/^\d+$/.test(v) ? Number(v) : v));
 
 export const envSchema = z.object({
@@ -19,6 +19,8 @@ export const envSchema = z.object({
   CORS_ORIGINS: z.string().min(1, 'CORS_ORIGINS is required'),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive(),
   RATE_LIMIT_MAX: z.coerce.number().int().positive(),
+  // Stricter limit for POST /auth/login and /auth/register, same window.
+  AUTH_RATE_LIMIT_MAX: z.preprocess((v) => (v === '' ? undefined : v), z.coerce.number().int().positive().default(10)),
   // morgan predefined format name
   LOG_LEVEL: z.enum(MORGAN_FORMATS).default('dev'),
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
@@ -50,7 +52,7 @@ const config = {
   port: env.PORT,
   mongoUri: env.MONGO_URI,
   corsOrigins: env.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean),
-  rateLimit: { windowMs: env.RATE_LIMIT_WINDOW_MS, max: env.RATE_LIMIT_MAX },
+  rateLimit: { windowMs: env.RATE_LIMIT_WINDOW_MS, max: env.RATE_LIMIT_MAX, authMax: env.AUTH_RATE_LIMIT_MAX },
   logLevel: env.LOG_LEVEL,
   jwt: { secret: env.JWT_SECRET, expiresIn: env.JWT_EXPIRES_IN },
   admin: env.ADMIN_EMAIL ? { email: env.ADMIN_EMAIL, password: env.ADMIN_PASSWORD } : null,

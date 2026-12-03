@@ -5,8 +5,10 @@ import { ROLE } from '../domain/roles.js';
 // Bearer token -> req.user = { id, role, driverId }. Missing or invalid token -> 401.
 // Stateless: role/driverId come from the token, so changes apply from the next login.
 export function authenticate(req, res, next) {
-  const [scheme, token] = (req.get('authorization') ?? '').split(' ');
-  if (scheme !== 'Bearer' || !token) return next(new UnauthorizedError());
+  // The auth scheme name is case-insensitive (RFC 9110 section 11.1).
+  const match = /^Bearer +(\S+)$/i.exec(req.get('authorization') ?? '');
+  if (!match) return next(new UnauthorizedError());
+  const token = match[1];
   try {
     req.user = verifyToken(token);
   } catch (err) {

@@ -212,7 +212,8 @@ In Swagger UI, press **Authorize** and paste the token.
 
 - **Passwords**: at least 8 characters (at most 72 bytes, the bcrypt limit) with at least one letter and one digit. Stored as a bcrypt hash (cost 12, `bcryptjs`).
 - **Login** returns `{ token }`. A wrong password and an unknown email both return 401 `INVALID_CREDENTIALS` with the same message (an unknown email still costs one bcrypt compare, so timing does not reveal it).
-- **Token**: HS256, signed with `JWT_SECRET`, valid for `JWT_EXPIRES_IN` (default `1h`). Claims: `sub` (user id), `role`, `driverId`. A missing, malformed, wrongly signed or expired token is 401 `UNAUTHORIZED`. The middleware is stateless: role and driver come from the token, so a change made by an admin applies from the user's next login.
+- **Rate limit**: `POST /auth/login` and `POST /auth/register` have their own stricter limit, `AUTH_RATE_LIMIT_MAX` (default 10) per IP per `RATE_LIMIT_WINDOW_MS`, then 429 `RATE_LIMITED`.
+- **Token**: send it as `Authorization: Bearer <token>` (the scheme name is case-insensitive). HS256, signed with `JWT_SECRET`, valid for `JWT_EXPIRES_IN` (default `1h`). Claims: `sub` (user id), `role`, `driverId`. A missing, malformed, wrongly signed or expired token is 401 `UNAUTHORIZED`. The middleware is stateless: role and driver come from the token, so a change made by an admin applies from the user's next login.
 
 ### Roles
 
@@ -235,7 +236,7 @@ In Swagger UI, press **Authorize** and paste the token.
 
 ### First admin
 
-Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` (both or neither). On start-up, after connecting to MongoDB, the server makes sure this admin exists: it creates it if missing and leaves an existing admin (and its password) as it is. If a non-admin user already has that email (someone registered it first), the user is promoted **and** its password is reset to `ADMIN_PASSWORD`, so nobody keeps a self-chosen password on the admin account. Further admins can be made with `PATCH /auth/users/:id` `{ "role": "admin" }`.
+Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` (both or neither). On start-up, after connecting to MongoDB, the server makes sure this admin exists: it creates it if missing and leaves an existing admin (and its password) as it is. If a non-admin user already has that email (someone registered it first), the user is promoted **and** its password is reset to `ADMIN_PASSWORD`, so nobody keeps a self-chosen password on the admin account. Further admins can be made with `PATCH /auth/users/:id` `{ "role": "admin" }`. The last admin cannot be demoted (409 `CONFLICT`); the check runs in a transaction that also writes a shared guard document (`locks` collection), so two admins demoting each other at the same time cannot both succeed.
 
 ## API endpoints
 
@@ -335,13 +336,14 @@ Read and validated at start-up in `src/config/env.js`. The app exits with a clea
 | `CORS_ORIGINS` | yes | none | comma-separated list of allowed origins |
 | `RATE_LIMIT_WINDOW_MS` | yes | none | rate-limit window in milliseconds |
 | `RATE_LIMIT_MAX` | yes | none | max requests per IP per window |
+| `AUTH_RATE_LIMIT_MAX` | no | `10` | max `POST /auth/login` + `POST /auth/register` requests per IP per window (same `RATE_LIMIT_WINDOW_MS`), counted separately on top of `RATE_LIMIT_MAX`; 429 `RATE_LIMITED` |
 | `LOG_LEVEL` | no | `dev` | morgan log format, one of `combined`, `common`, `dev`, `short`, `tiny` (anything else fails start-up) |
 | `JWT_SECRET` | yes | none | secret that signs the tokens, at least 32 characters. Generate one with `node -e "console.log(require('crypto').randomBytes(48).toString('base64'))"` |
-| `JWT_EXPIRES_IN` | no | `1h` | token lifetime: seconds (`3600`) or a number with `s`, `m`, `h` or `d` (`15m`, `1h`, `7d`) |
+| `JWT_EXPIRES_IN` | no | `1h` | token lifetime, at least 1: seconds (`3600`) or a number with `s`, `m`, `h` or `d` (`15m`, `1h`, `7d`); `0` fails start-up |
 | `ADMIN_EMAIL` | no | none | email of the admin created at start-up (see [First admin](#first-admin)); requires `ADMIN_PASSWORD` |
 | `ADMIN_PASSWORD` | no | none | that admin's password (same rules as registration); requires `ADMIN_EMAIL` |
 
-With Docker Compose you need no `.env`: compose supplies defaults (`CORS_ORIGINS=http://localhost:3000`, `RATE_LIMIT_WINDOW_MS=60000`, `RATE_LIMIT_MAX=100`, `LOG_LEVEL=combined`, and a **development-only** `JWT_SECRET` that is public in the repository: set your own `JWT_SECRET` for anything else) and always sets `MONGO_URI` to `mongodb://mongo:27017/car-sharing?replicaSet=rs0`. If a `.env` file exists, compose honours it. Inside the container `PORT` is fixed to 3000; the `PORT` variable only changes the **host** port (`${PORT:-3000}:3000`).
+With Docker Compose you need no `.env`: compose supplies defaults (`CORS_ORIGINS=http://localhost:3000`, `RATE_LIMIT_WINDOW_MS=60000`, `RATE_LIMIT_MAX=100`, `AUTH_RATE_LIMIT_MAX=10`, `LOG_LEVEL=combined`, and a **development-only** `JWT_SECRET` that is public in the repository: set your own `JWT_SECRET` for anything else) and always sets `MONGO_URI` to `mongodb://mongo:27017/car-sharing?replicaSet=rs0`. If a `.env` file exists, compose honours it. Inside the container `PORT` is fixed to 3000; the `PORT` variable only changes the **host** port (`${PORT:-3000}:3000`).
 
 ## Run with Docker
 

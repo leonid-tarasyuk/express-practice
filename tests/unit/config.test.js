@@ -27,6 +27,21 @@ describe('env schema', () => {
     expect(envSchema.safeParse({ ...baseEnv, JWT_EXPIRES_IN: 'soon' }).success).toBe(false);
   });
 
+  it.each(['0', '0s', '0m', '0h', '0d', '00', '-1'])('rejects JWT_EXPIRES_IN=%s (must be at least 1)', (v) => {
+    const result = envSchema.safeParse({ ...baseEnv, JWT_EXPIRES_IN: v });
+    expect(result.success).toBe(false);
+    expect(result.error.issues[0].path).toEqual(['JWT_EXPIRES_IN']);
+  });
+
+  it('AUTH_RATE_LIMIT_MAX defaults to 10 and must be a positive integer', () => {
+    expect(envSchema.parse(baseEnv).AUTH_RATE_LIMIT_MAX).toBe(10);
+    expect(envSchema.parse({ ...baseEnv, AUTH_RATE_LIMIT_MAX: '' }).AUTH_RATE_LIMIT_MAX).toBe(10);
+    expect(envSchema.parse({ ...baseEnv, AUTH_RATE_LIMIT_MAX: '5' }).AUTH_RATE_LIMIT_MAX).toBe(5);
+    for (const v of ['0', '-3', '2.5', 'many']) {
+      expect(envSchema.safeParse({ ...baseEnv, AUTH_RATE_LIMIT_MAX: v }).success, v).toBe(false);
+    }
+  });
+
   it('ADMIN_EMAIL and ADMIN_PASSWORD go together; the password follows the register rules', () => {
     expect(envSchema.safeParse({ ...baseEnv, ADMIN_EMAIL: 'a@b.co' }).success).toBe(false);
     expect(envSchema.safeParse({ ...baseEnv, ADMIN_PASSWORD: 'admin1234' }).success).toBe(false);

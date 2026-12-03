@@ -722,6 +722,7 @@ paths:
         Creates a user with role `driver` and no linked driver. Public. The email is stored lower-case.
         The password needs at least 8 characters (at most 72 bytes) with at least one letter and one digit.
         Other fields (e.g. `role`) are rejected with 400. 409 if the email is already registered.
+        Stricter rate limit: AUTH_RATE_LIMIT_MAX (default 10) requests per IP per window, then 429.
       operationId: register
       security: []
       requestBody:
@@ -746,7 +747,7 @@ paths:
     post:
       tags: [Auth]
       summary: Log in
-      description: "Returns a JWT for the `Authorization: Bearer` header. Public."
+      description: "Returns a JWT for the `Authorization: Bearer` header (scheme name case-insensitive). Public. Stricter rate limit: AUTH_RATE_LIMIT_MAX (default 10) requests per IP per window, then 429."
       operationId: login
       security: []
       requestBody:
@@ -793,6 +794,7 @@ paths:
       description: |
         Admin only. `driverId` links the user to an existing driver (404 if there is none, 409 if that driver
         is already linked to another user); `null` unlinks. The user gets the change with their next login.
+        Demoting the last remaining admin is 409 `CONFLICT`.
       operationId: updateUser
       requestBody:
         required: true

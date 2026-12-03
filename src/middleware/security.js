@@ -23,8 +23,18 @@ export function createLimiter({ windowMs, max, skip = () => false }) {
   });
 }
 
+const skipInTests = () => config.nodeEnv === 'test';
+
 export const limiter = createLimiter({
   windowMs: config.rateLimit.windowMs,
   max: config.rateLimit.max,
-  skip: () => config.nodeEnv === 'test',
+  skip: skipInTests,
+});
+
+// Login and registration (password guessing, account spam): AUTH_RATE_LIMIT_MAX per window and IP.
+// Its own counter, on top of the global limiter.
+export const authLimiter = createLimiter({
+  windowMs: config.rateLimit.windowMs,
+  max: config.rateLimit.authMax,
+  skip: skipInTests,
 });
