@@ -64,7 +64,7 @@ Middleware order in `src/app.js`:
 1. `helmet` sets security headers.
 2. `cors` allows only the origins in `CORS_ORIGINS`.
 3. `express-rate-limit` limits requests per IP (returns 429 `RATE_LIMITED`).
-4. `express.json` parses the body (limit 100 kb). Bad JSON becomes `INVALID_JSON`.
+4. `express.json` parses the body (limit 100 kb). Bad JSON becomes 400 `INVALID_JSON`, a larger body 413 `PAYLOAD_TOO_LARGE`.
 5. `morgan` logs the request.
 6. `GET /health` returns `{ "status": "ok" }`. Swagger UI is mounted at `/api-docs`.
 7. `/api/v1/...` goes to the routers. Each route runs `validate(...)` first, which parses and coerces `params`, `query` and `body` with Zod and stores the result in `req.validated`. Invalid input stops here with a 400.
@@ -245,9 +245,12 @@ Every error uses the same shape:
 |---|---|---|
 | `VALIDATION_ERROR` | 400 | Zod validation failed, Mongoose validation or cast error, business input error (e.g. mileage below start) |
 | `INVALID_JSON` | 400 | malformed JSON body |
+| `BAD_REQUEST` | 400 | other malformed request rejected by the body parser (e.g. aborted request) |
 | `NOT_FOUND` | 404 | unknown resource or route |
 | `CONFLICT` | 409 | wrong state for the action, driver cannot book, concurrent change |
 | `DUPLICATE_KEY` | 409 | unique index violation (MongoDB error 11000) |
+| `PAYLOAD_TOO_LARGE` | 413 | request body larger than 100 kb |
+| `UNSUPPORTED_MEDIA_TYPE` | 415 | unsupported body charset or encoding |
 | `RATE_LIMITED` | 429 | too many requests |
 | `INTERNAL_ERROR` | 500 | anything unexpected (message hidden in production) |
 

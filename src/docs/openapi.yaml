@@ -10,7 +10,8 @@ info:
 
     **Errors** always use one shape: `{ "error": { "status", "code", "message", "details"? } }`.
     Codes: `VALIDATION_ERROR` (400), `INVALID_JSON` (400, malformed request body), `NOT_FOUND` (404),
-    `CONFLICT` (409), `DUPLICATE_KEY` (409, unique field already taken), `RATE_LIMITED` (429),
+    `CONFLICT` (409), `DUPLICATE_KEY` (409, unique field already taken), `PAYLOAD_TOO_LARGE` (413, body
+    over 100 kb), `UNSUPPORTED_MEDIA_TYPE` (415), `BAD_REQUEST` (400, other body-parser errors), `RATE_LIMITED` (429),
     `INTERNAL_ERROR` (500).
 
     **Lists** are paginated and return `{ items, page, limit, total }`.
@@ -829,7 +830,17 @@ components:
             status: { type: integer, example: 400 }
             code:
               type: string
-              enum: [VALIDATION_ERROR, INVALID_JSON, NOT_FOUND, CONFLICT, DUPLICATE_KEY, RATE_LIMITED, INTERNAL_ERROR]
+              enum:
+                - VALIDATION_ERROR
+                - INVALID_JSON
+                - BAD_REQUEST
+                - NOT_FOUND
+                - CONFLICT
+                - DUPLICATE_KEY
+                - PAYLOAD_TOO_LARGE
+                - UNSUPPORTED_MEDIA_TYPE
+                - RATE_LIMITED
+                - INTERNAL_ERROR
             message: { type: string }
             details:
               type: array

@@ -2,13 +2,24 @@ import mongoose from 'mongoose';
 import config from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 
+// Codes for client errors raised by body-parser / http-errors (they carry `status` and `expose`).
+const HTTP_ERROR_CODES = {
+  413: 'PAYLOAD_TOO_LARGE',
+  415: 'UNSUPPORTED_MEDIA_TYPE',
+};
+
+const isClientHttpError = (err) =>
+  Number.isInteger(err?.status) && err.status >= 400 && err.status < 500 && err.expose !== false;
+
 export function createErrorHandler({ isProduction }) {
   // Express identifies error middleware by its 4-argument arity.
-  // eslint-disable-next-line no-unused-vars
   return function errorHandler(err, req, res, next) {
+    // Too late to send a JSON error: let Express close the connection.
+    if (res.headersSent) return next(err);
+
     let status = 500;
     let code = 'INTERNAL_ERROR';
-    let message = isProduction ? 'Internal server error' : err.message || 'Internal server error';
+    let message = isProduction ? 'Internal server error' : err?.message || 'Internal server error';
     let details;
 
     if (err instanceof AppError) {
@@ -32,9 +43,17 @@ export function createErrorHandler({ isProduction }) {
       status = 400;
       code = 'INVALID_JSON';
       message = 'Malformed JSON in request body';
+    } else if (err?.type === 'entity.too.large') {
+      status = 413;
+      code = 'PAYLOAD_TOO_LARGE';
+      message = 'Request body is too large';
+    } else if (isClientHttpError(err)) {
+      status = err.status;
+      code = HTTP_ERROR_CODES[status] ?? 'BAD_REQUEST';
+      message = err.message;
     }
 
-    if (status === 500) console.error(err.stack ?? err);
+    if (status >= 500) console.error(err?.stack ?? err);
 
     const error = { status, code, message };
     if (details !== undefined) error.details = details;

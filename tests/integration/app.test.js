@@ -28,6 +28,15 @@ describe('app skeleton', () => {
     expect(res.body.error.code).toBe('INVALID_JSON');
   });
 
+  it('body over 100kb returns 413 PAYLOAD_TOO_LARGE', async () => {
+    const res = await request(app)
+      .post('/api/v1/drivers')
+      .set('Content-Type', 'application/json')
+      .send(JSON.stringify({ firstName: 'x'.repeat(110 * 1024) }));
+    expect(res.status).toBe(413);
+    expect(res.body.error).toMatchObject({ status: 413, code: 'PAYLOAD_TOO_LARGE' });
+  });
+
   it('sets helmet headers', async () => {
     const res = await request(app).get('/health');
     expect(res.headers['x-content-type-options']).toBe('nosniff');
