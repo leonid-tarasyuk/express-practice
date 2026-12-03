@@ -5,6 +5,13 @@ export default defineConfig({
     testTimeout: 30000,
     hookTimeout: 120000,
     fileParallelism: false,
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.js'],
+      exclude: ['src/server.js'],
+      reporter: ['text-summary', 'text', 'html'],
+      reportsDirectory: './coverage',
+    },
     env: {
       NODE_ENV: 'test',
       MONGO_URI: 'mongodb://localhost:27017/car-sharing-test',

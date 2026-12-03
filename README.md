@@ -322,3 +322,11 @@ npm run test:integration  # integration tests only
 ```
 
 Integration tests start an in-memory MongoDB **replica set** with `mongodb-memory-server` (`MongoMemoryReplSet`), so no database needs to be installed or running. The first run downloads a MongoDB binary, which can take a while. The tests cover CRUD, validation, geo queries, the full trip lifecycle, error format and concurrent reservations.
+
+### Coverage
+
+```bash
+npm run coverage          # all tests with V8 coverage (@vitest/coverage-v8)
+```
+
+A summary and a per-file table are printed to the terminal, and an HTML report is written to `coverage/index.html` (the `coverage/` folder is git-ignored). Coverage is measured for `src/` except `src/server.js`, the process entry point that tests do not start.
