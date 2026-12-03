@@ -149,6 +149,7 @@ Two clients can try to book the same car at the same moment, so the trip operati
 | `reserve` | car + driver | transaction + conditional writes |
 | `cancel` | car + driver | transaction + conditional writes |
 | `complete` | car + driver | transaction + conditional writes |
+| delete history entry | car + driver | transaction (`$pull` + `tripsCount` decrement) |
 | `start` | car only | one atomic update pipeline, no transaction |
 
 **Conditional updates.** Every write states the state it expects in its filter, for example the car update in `reserve` is `findOneAndUpdate({ _id, status: 'Free' }, ...)` and the driver claim is `findOneAndUpdate({ _id, activeCar: null }, ...)`. MongoDB checks the filter and applies the change as one atomic step on that document, so two concurrent reservations cannot both succeed: one matches, the other gets `null` and the service answers 409.
@@ -188,7 +189,7 @@ Base path: `/api/v1`. Lists accept `page` (default 1) and `limit` (default 20, m
 | GET | `/drivers` | List. Filters: `search`, `isBlocked`, `hasActiveTrip` |
 | GET | `/drivers/:id` | Get one |
 | GET | `/drivers/:id/trips` | Trip history of the driver (`from`, `to`, paging) |
-| GET | `/drivers/:id/stats` | `tripsCount`, `totalDistance`, `totalDurationMinutes` |
+| GET | `/drivers/:id/stats` | `tripsCount`, `totalDistance`, `totalDurationMinutes` (rounded to whole minutes) |
 | POST | `/drivers` | Create (201) |
 | PATCH | `/drivers/:id` | Partial update |
 | PUT | `/drivers/:id` | Replace client-managed fields (omitted `phone` is cleared) |
@@ -218,7 +219,7 @@ Mileage can never decrease through `PATCH`/`PUT`. Client bodies are validated wi
 | POST | `/trips/:carId/start` | Start the trip (`Reserved` to `In Use`) |
 | POST | `/trips/:carId/complete` | Finish. Body `{ mileage, fuelLevel, location? }`. Returns `{ car, trip }` |
 | GET | `/trips` | Trip history across all cars. Filters: `driverId`, `carId`, `from`, `to` (by `endedAt`), newest first |
-| DELETE | `/trips/:carId/history/:tripId` | Remove one history entry (204) |
+| DELETE | `/trips/:carId/history/:tripId` | Remove one history entry (204) and decrement that driver's `tripsCount` |
 
 ### Other
 

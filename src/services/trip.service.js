@@ -153,7 +153,7 @@ export async function completeTrip({ carId, mileage, fuelLevel, location }) {
     if (!car) await explainMiss(carId, 'complete', session);
 
     await Driver.updateOne(
-      { _id: run.driver },
+      { _id: run.driver, activeCar: carId },
       { $set: { activeCar: null }, $inc: { tripsCount: 1 } },
       { session },
     );
@@ -250,17 +250,28 @@ export async function getDriverStats(driverId) {
         _id: 0,
         tripsCount: 1,
         totalDistance: 1,
-        totalDurationMinutes: { $divide: ['$totalMs', 60000] },
+        totalDurationMinutes: { $round: [{ $divide: ['$totalMs', 60000] }, 0] },
       },
     },
   ]);
   return stats ?? { tripsCount: 0, totalDistance: 0, totalDurationMinutes: 0 };
 }
 
+// Removing a trip also takes it off the driver's tripsCount (never below 0), in one transaction.
 export async function deleteHistoryEntry({ carId, tripId }) {
-  const { matchedCount } = await Car.updateOne(
-    { _id: carId, 'history._id': tripId },
-    { $pull: { history: { _id: tripId } } },
-  );
-  if (matchedCount === 0) throw new NotFoundError('Trip', tripId);
+  return withTransaction(async (session) => {
+    // Positional projection: only the matched history entry is returned.
+    const car = await Car.findOne({ _id: carId, 'history._id': tripId }, { 'history.$': 1 }).session(session);
+    if (!car) throw new NotFoundError('Trip', tripId);
+    const driverId = car.history[0].driver;
+
+    const { modifiedCount } = await Car.updateOne(
+      { _id: carId, 'history._id': tripId },
+      { $pull: { history: { _id: tripId } } },
+      { session },
+    );
+    if (modifiedCount === 0) throw new NotFoundError('Trip', tripId);
+
+    await Driver.updateOne({ _id: driverId, tripsCount: { $gt: 0 } }, { $inc: { tripsCount: -1 } }, { session });
+  });
 }

@@ -467,7 +467,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/DriverStats' }
-              example: { tripsCount: 3, totalDistance: 142.5, totalDurationMinutes: 96.25 }
+              example: { tripsCount: 3, totalDistance: 142.5, totalDurationMinutes: 96 }
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
@@ -612,7 +612,7 @@ paths:
     delete:
       tags: [Trips]
       summary: Delete a history entry
-      description: Removes one completed trip from the car's history. It does not change the driver's `tripsCount`.
+      description: Removes one completed trip from the car's history and decrements that driver's `tripsCount` (never below 0), in one transaction.
       operationId: deleteHistoryEntry
       responses:
         '204': { description: History entry deleted. }
@@ -1081,7 +1081,7 @@ components:
       properties:
         tripsCount: { type: integer }
         totalDistance: { type: number }
-        totalDurationMinutes: { type: number }
+        totalDurationMinutes: { type: integer, description: Sum of trip durations in minutes, rounded to the nearest minute. }
     ReservationRequest:
       type: object
       additionalProperties: false
