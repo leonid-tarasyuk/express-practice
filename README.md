@@ -19,7 +19,6 @@ A REST API for a car-sharing service. It manages **cars** and **drivers**, and h
 9. [Run with Docker](#run-with-docker)
 10. [Run locally](#run-locally)
 11. [Tests](#tests)
-12. [Theory appendix](#theory-appendix)
 
 ## Architecture
 
