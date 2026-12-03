@@ -21,11 +21,19 @@ const dateRange = {
   to: z.coerce.date().optional(),
 };
 
-export const listTripsQuery = z.object({
-  driverId: objectId.optional(),
-  carId: objectId.optional(),
-  ...dateRange,
-  ...pagination,
-});
+const checkRange = (q, ctx) => {
+  if (q.from && q.to && q.from > q.to) {
+    ctx.addIssue({ code: 'custom', path: ['from'], message: 'from must not be after to' });
+  }
+};
 
-export const driverTripsQuery = z.object({ ...dateRange, ...pagination });
+export const listTripsQuery = z
+  .object({
+    driverId: objectId.optional(),
+    carId: objectId.optional(),
+    ...dateRange,
+    ...pagination,
+  })
+  .superRefine(checkRange);
+
+export const driverTripsQuery = z.object({ ...dateRange, ...pagination }).superRefine(checkRange);

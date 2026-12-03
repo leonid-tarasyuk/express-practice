@@ -2,13 +2,21 @@ import mongoose from 'mongoose';
 import { CAR_STATUSES, CAR_STATUS } from '../domain/carStatus.js';
 
 const { Schema } = mongoose;
-const currentYear = new Date().getFullYear();
 
 const productionSchema = new Schema(
   {
     make: { type: String, required: true, trim: true },
     model: { type: String, required: true, trim: true },
-    year: { type: Number, required: true, min: 1990, max: currentYear + 1 },
+    year: {
+      type: Number,
+      required: true,
+      min: 1990,
+      // Evaluated on every validation, not once at module load.
+      validate: {
+        validator: (v) => v <= new Date().getFullYear() + 1,
+        message: 'year must not be after next year',
+      },
+    },
     color: { type: String, trim: true },
     manufacturedAt: { type: Date },
   },

@@ -45,6 +45,19 @@ describe('validate middleware', () => {
     expect(req.validated).toBeUndefined();
   });
 
+  it('treats empty query parameters as absent (query only)', () => {
+    const { req, next } = run(
+      {
+        query: z.object({ minFuel: z.coerce.number().optional(), page: z.coerce.number().min(1).default(1) }),
+        body: z.object({ name: z.string() }),
+      },
+      { query: { minFuel: '', page: '' }, body: { name: '' } },
+    );
+    expect(next).toHaveBeenCalledWith();
+    expect(req.validated.query).toEqual({ page: 1 });
+    expect(req.validated.body).toEqual({ name: '' });
+  });
+
   it('stops at the first invalid part (params before query before body)', () => {
     const body = { safeParse: vi.fn(() => ({ success: true, data: {} })) };
     const { next } = run(

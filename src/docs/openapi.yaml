@@ -14,7 +14,8 @@ info:
     over 100 kb), `UNSUPPORTED_MEDIA_TYPE` (415), `BAD_REQUEST` (400, other body-parser errors), `RATE_LIMITED` (429),
     `INTERNAL_ERROR` (500).
 
-    **Lists** are paginated and return `{ items, page, limit, total }`.
+    **Lists** are paginated and return `{ items, page, limit, total }`. An empty query parameter
+    (e.g. `?minFuel=`) is treated as absent.
 
     Besides the endpoints below, `GET /health` (outside `/api/v1`) returns `{ "status": "ok" }`.
 servers:
@@ -679,7 +680,7 @@ components:
     MinYear:
       name: minYear
       in: query
-      description: Minimum production year.
+      description: Minimum production year. Must not be greater than  (400).
       schema: { type: integer }
     MaxYear:
       name: maxYear
@@ -700,7 +701,7 @@ components:
     MaxDistance:
       name: maxDistance
       in: query
-      description: Search radius in metres for `near`.
+      description: Search radius in metres for `near` (default 5000). Only allowed together with `near` (400 otherwise).
       schema: { type: integer, minimum: 1, default: 5000 }
     CarSort:
       name: sort
@@ -742,7 +743,7 @@ components:
     From:
       name: from
       in: query
-      description: Trips ended at or after this date-time.
+      description: Trips ended at or after this date-time. Must not be after `to` (400).
       schema: { type: string, format: date-time }
     To:
       name: to

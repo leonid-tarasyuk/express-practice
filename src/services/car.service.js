@@ -7,9 +7,11 @@ const exactCI = (s) => new RegExp(`^${escapeRegex(s)}$`, 'i');
 
 const DRIVER_FIELDS = 'firstName lastName licenseNumber';
 const LOCKED = ['Reserved', 'In Use'];
+const DEFAULT_MAX_DISTANCE = 5000; // metres
 
 export async function listCars(q) {
-  const { page, limit, status, make, model, minFuel, minYear, maxYear, maxMileage, near, maxDistance, sort } = q;
+  const { page, limit, status, make, model, minFuel, minYear, maxYear, maxMileage, near, sort } = q;
+  const maxDistance = q.maxDistance ?? DEFAULT_MAX_DISTANCE;
   const filter = {};
   if (status) filter.status = { $in: status };
   if (make) filter['production.make'] = exactCI(make);

@@ -2,13 +2,18 @@ import { z } from 'zod';
 import { pagination } from './common.js';
 import { CAR_STATUSES, MANUAL_STATUSES } from '../domain/carStatus.js';
 
-const currentYear = new Date().getFullYear();
+// Evaluated on every validation, not once at module load.
+const nextYear = () => new Date().getFullYear() + 1;
 
 const production = z
   .object({
     make: z.string().trim().min(1),
     model: z.string().trim().min(1),
-    year: z.number().int().min(1990).max(currentYear + 1),
+    year: z
+      .number()
+      .int()
+      .min(1990)
+      .refine((y) => y <= nextYear(), { message: 'year must not be after next year' }),
     color: z.string().trim().min(1).optional(),
     manufacturedAt: z.coerce.date().optional(),
   })
@@ -47,7 +52,10 @@ export const replaceCarBody = createCarBody;
 export const updateCarBody = z
   .object({
     ...Object.fromEntries(Object.entries(base).map(([k, v]) => [k, v.optional()])),
-    production: production.partial().optional(),
+    production: production
+      .partial()
+      .refine((p) => Object.keys(p).length > 0, 'production must contain at least one field')
+      .optional(),
   })
   .strict()
   .refine((b) => Object.keys(b).length > 0, 'At least one field is required');
@@ -77,18 +85,28 @@ const near = z.string().transform((s, ctx) => {
 
 export const SORTS = ['mileage', '-mileage', 'fuelLevel', '-fuelLevel', 'createdAt', '-createdAt'];
 
-export const listCarsQuery = z.object({
-  ...pagination,
-  status: statusList.optional(),
-  make: z.string().trim().min(1).optional(),
-  model: z.string().trim().min(1).optional(),
-  minFuel: z.coerce.number().min(0).max(100).optional(),
-  minYear: z.coerce.number().int().optional(),
-  maxYear: z.coerce.number().int().optional(),
-  maxMileage: z.coerce.number().min(0).optional(),
-  near: near.optional(),
-  maxDistance: z.coerce.number().int().min(1).default(5000),
-  sort: z.enum(SORTS).optional(),
-});
+export const listCarsQuery = z
+  .object({
+    ...pagination,
+    status: statusList.optional(),
+    make: z.string().trim().min(1).optional(),
+    model: z.string().trim().min(1).optional(),
+    minFuel: z.coerce.number().min(0).max(100).optional(),
+    minYear: z.coerce.number().int().optional(),
+    maxYear: z.coerce.number().int().optional(),
+    maxMileage: z.coerce.number().min(0).optional(),
+    near: near.optional(),
+    // Default (5000 m) is applied by the service, only together with near.
+    maxDistance: z.coerce.number().int().min(1).optional(),
+    sort: z.enum(SORTS).optional(),
+  })
+  .superRefine((q, ctx) => {
+    if (q.minYear !== undefined && q.maxYear !== undefined && q.minYear > q.maxYear) {
+      ctx.addIssue({ code: 'custom', path: ['minYear'], message: 'minYear must not be greater than maxYear' });
+    }
+    if (q.maxDistance !== undefined && !q.near) {
+      ctx.addIssue({ code: 'custom', path: ['maxDistance'], message: 'maxDistance requires near' });
+    }
+  });
 
 export const getCarQuery = z.object({ includeHistory: boolQuery.optional() });

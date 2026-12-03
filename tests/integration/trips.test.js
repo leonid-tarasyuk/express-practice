@@ -479,6 +479,18 @@ describe('trip queries', () => {
     expect((await request(app).get(`${URL}?driverId=bad`)).status).toBe(400);
   });
 
+  it('from > to -> 400 on /trips and /drivers/:id/trips; empty from is ignored', async () => {
+    const driver = await makeDriver();
+    const range = 'from=2026-02-01&to=2026-01-01';
+    for (const url of [`${URL}?${range}`, `/api/v1/drivers/${driver._id}/trips?${range}`]) {
+      const res = await request(app).get(url);
+      expect(res.status, url).toBe(400);
+      expect(res.body.error.details).toEqual([{ path: 'query.from', message: 'from must not be after to' }]);
+    }
+    expect((await request(app).get(`${URL}?from=2026-01-01&to=2026-01-01`)).status).toBe(200);
+    expect((await request(app).get(`${URL}?from=`)).status).toBe(200);
+  });
+
   it('GET /drivers/:id/trips lists only that driver; unknown driver -> 404', async () => {
     const driver = await makeDriver();
     await runTrip(await makeCar(), driver, { mileage: 13000 });

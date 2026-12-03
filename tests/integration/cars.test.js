@@ -112,6 +112,36 @@ describe('cars API', () => {
     expect((await request(app).get(`${URL}?sort=hack`)).status).toBe(400);
   });
 
+  it('GET treats empty numeric query params as absent', async () => {
+    await seed({ fuelLevel: 0 });
+    await seed({ fuelLevel: 90 });
+    const res = await request(app).get(`${URL}?minFuel=&maxMileage=&minYear=&page=&limit=`);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ total: 2, page: 1, limit: 20 });
+  });
+
+  it('GET minYear > maxYear -> 400', async () => {
+    const res = await request(app).get(`${URL}?minYear=2023&maxYear=2020`);
+    expect(res.status).toBe(400);
+    expect(res.body.error.details).toEqual([
+      { path: 'query.minYear', message: 'minYear must not be greater than maxYear' },
+    ]);
+    expect((await request(app).get(`${URL}?minYear=2020&maxYear=2020`)).status).toBe(200);
+  });
+
+  it('GET maxDistance without near -> 400', async () => {
+    const res = await request(app).get(`${URL}?maxDistance=1000`);
+    expect(res.status).toBe(400);
+    expect(res.body.error.details).toEqual([{ path: 'query.maxDistance', message: 'maxDistance requires near' }]);
+  });
+
+  it('PATCH { production: {} } -> 400', async () => {
+    const car = await seed();
+    const res = await request(app).patch(`${URL}/${car.id}`).send({ production: {} });
+    expect(res.status).toBe(400);
+    expect(res.body.error.details[0].path).toBe('body.production');
+  });
+
   it('GET sorts', async () => {
     await seed({ mileage: 10 });
     await seed({ mileage: 30 });

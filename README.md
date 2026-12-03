@@ -182,7 +182,7 @@ Declared with `schema.index()` or `unique: true` in the models (`autoIndex` is o
 
 ## API endpoints
 
-Base path: `/api/v1`. Lists accept `page` (default 1) and `limit` (default 20, max 100) and return `{ items, page, limit, total }`. Full request and response schemas are in Swagger UI.
+Base path: `/api/v1`. Lists accept `page` (default 1) and `limit` (default 20, max 100) and return `{ items, page, limit, total }`. An empty query parameter (for example `?minFuel=`) is treated as absent. Full request and response schemas are in Swagger UI.
 
 ### Drivers
 
@@ -201,11 +201,11 @@ Base path: `/api/v1`. Lists accept `page` (default 1) and `limit` (default 20, m
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/cars` | List. Filters: `status` (comma list), `make`, `model`, `minFuel`, `minYear`, `maxYear`, `maxMileage`, `near=lng,lat` with `maxDistance` (metres, default 5000), `sort` (`mileage`, `fuelLevel`, `createdAt`, each with optional `-`) |
+| GET | `/cars` | List. Filters: `status` (comma list), `make`, `model`, `minFuel`, `minYear`, `maxYear` (`minYear` above `maxYear` is 400), `maxMileage`, `near=lng,lat` with `maxDistance` (metres, default 5000; 400 without `near`), `sort` (`mileage`, `fuelLevel`, `createdAt`, each with optional `-`) |
 | GET | `/cars/:id` | Get one. `?includeHistory=true` adds the trip history with driver names |
 | POST | `/cars` | Create (201) |
-| PATCH | `/cars/:id` | Partial update (`production` may be partial) |
-| PUT | `/cars/:id` | Replace client-managed fields (`currentRun` and `history` are never touched) |
+| PATCH | `/cars/:id` | Partial update (`production` may be partial but not empty) |
+| PUT | `/cars/:id` | Replace client-managed fields; `production` is replaced as a whole (`currentRun` and `history` are never touched) |
 | DELETE | `/cars/:id` | Delete (204). 409 if `Reserved` or `In Use`, or if the car has trip history (set `status` to `Unavailable` to retire it instead) |
 
 Note on `near`: MongoDB cannot count documents for `$nearSphere`, so with `near` the returned `total` equals the size of the current page, not the number of all matching cars. Results are ordered by distance.
@@ -220,7 +220,7 @@ Mileage can never decrease through `PATCH`/`PUT`. Client bodies are validated wi
 | DELETE | `/trips/reservations/:carId` | Cancel the reservation |
 | POST | `/trips/:carId/start` | Start the trip (`Reserved` to `In Use`) |
 | POST | `/trips/:carId/complete` | Finish. Body `{ mileage, fuelLevel, location? }`. Returns `{ car, trip }` |
-| GET | `/trips` | Trip history across all cars. Filters: `driverId`, `carId`, `from`, `to` (by `endedAt`), newest first |
+| GET | `/trips` | Trip history across all cars. Filters: `driverId`, `carId`, `from`, `to` (by `endedAt`; `from` after `to` is 400), newest first |
 | DELETE | `/trips/:carId/history/:tripId` | Remove one history entry (204) and decrement that driver's `tripsCount` |
 
 ### Other
