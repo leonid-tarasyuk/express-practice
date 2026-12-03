@@ -18,6 +18,11 @@ info:
     (e.g. `?minFuel=`) is treated as absent.
 
     Besides the endpoints below, `GET /health` (outside `/api/v1`) returns `{ "status": "ok" }`.
+    Any other method/path returns 404 `NOT_FOUND` (`Route <METHOD> <path> not found`).
+
+    **Dates** in requests (`dateOfBirth`, `licenseExpiresAt`, `production.manufacturedAt`, the `from`/`to`
+    query parameters) accept an ISO 8601 date (`1990-05-17`) or date-time (`1990-05-17T00:00:00Z`).
+    Responses always return full date-times.
 servers:
   - url: /api/v1
 # The API has no authentication.
@@ -747,12 +752,12 @@ components:
       name: from
       in: query
       description: Trips ended at or after this date-time. Must not be after `to` (400).
-      schema: { type: string, format: date-time }
+      schema: { $ref: '#/components/schemas/DateInput' }
     To:
       name: to
       in: query
       description: Trips ended at or before this date-time.
-      schema: { type: string, format: date-time }
+      schema: { $ref: '#/components/schemas/DateInput' }
 
   responses:
     BadRequest:
@@ -768,7 +773,7 @@ components:
               details:
                 - { path: params.id, message: Invalid ObjectId }
     NotFound:
-      description: The car, driver or trip does not exist.
+      description: The car, driver or trip does not exist, or the route is unknown.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
@@ -819,6 +824,12 @@ components:
               message: Internal server error
 
   schemas:
+    DateInput:
+      description: ISO 8601 date (`1990-05-17`) or date-time (`1990-05-17T00:00:00Z`).
+      anyOf:
+        - { type: string, format: date }
+        - { type: string, format: date-time }
+      example: '1990-05-17'
     ObjectId:
       type: string
       pattern: '^[0-9a-fA-F]{24}$'
@@ -876,7 +887,7 @@ components:
         model: { type: string, minLength: 1, example: Corolla }
         year: { type: integer, minimum: 1990, description: Up to next calendar year., example: 2022 }
         color: { type: string, minLength: 1, example: white }
-        manufacturedAt: { type: string, format: date-time }
+        manufacturedAt: { $ref: '#/components/schemas/DateInput' }
     DriverRef:
       type: object
       description: Driver details as populated in car responses.
@@ -1019,7 +1030,7 @@ components:
             model: { type: string, minLength: 1 }
             year: { type: integer, minimum: 1990, description: Up to next calendar year. }
             color: { type: string, minLength: 1 }
-            manufacturedAt: { type: string, format: date-time }
+            manufacturedAt: { $ref: '#/components/schemas/DateInput' }
         status: { type: string, enum: [Free, Unavailable, In Service] }
         fuelLevel: { type: number, minimum: 0, maximum: 100 }
         mileage: { type: number, minimum: 0 }
@@ -1063,8 +1074,8 @@ components:
         lastName: { type: string, minLength: 2, maxLength: 50 }
         email: { type: string, format: email }
         phone: { type: string, pattern: '^\+[1-9]\d{7,14}$', description: E.164 format. }
-        dateOfBirth: { type: string, format: date, description: The driver must be at least 18. }
-        licenseExpiresAt: { type: string, format: date }
+        dateOfBirth: { allOf: [{ $ref: '#/components/schemas/DateInput' }], description: The driver must be at least 18. }
+        licenseExpiresAt: { $ref: '#/components/schemas/DateInput' }
         isBlocked: { type: boolean, default: false, description: Defaults to false. }
     DriverReplace:
       type: object
@@ -1077,8 +1088,8 @@ components:
         lastName: { type: string, minLength: 2, maxLength: 50 }
         email: { type: string, format: email }
         phone: { type: string, pattern: '^\+[1-9]\d{7,14}$', description: E.164 format. Omitted clears the stored phone. }
-        dateOfBirth: { type: string, format: date, description: The driver must be at least 18. }
-        licenseExpiresAt: { type: string, format: date }
+        dateOfBirth: { allOf: [{ $ref: '#/components/schemas/DateInput' }], description: The driver must be at least 18. }
+        licenseExpiresAt: { $ref: '#/components/schemas/DateInput' }
         isBlocked: { type: boolean, description: Omitted keeps the current value. }
     DriverUpdate:
       type: object
@@ -1090,8 +1101,8 @@ components:
         lastName: { type: string, minLength: 2, maxLength: 50 }
         email: { type: string, format: email }
         phone: { type: string, pattern: '^\+[1-9]\d{7,14}$' }
-        dateOfBirth: { type: string, format: date }
-        licenseExpiresAt: { type: string, format: date }
+        dateOfBirth: { allOf: [{ $ref: '#/components/schemas/DateInput' }], description: The driver must be at least 18. }
+        licenseExpiresAt: { $ref: '#/components/schemas/DateInput' }
         isBlocked: { type: boolean }
     DriverStats:
       type: object

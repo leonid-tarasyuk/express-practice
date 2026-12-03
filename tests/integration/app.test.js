@@ -4,9 +4,7 @@ import mongoose from 'mongoose';
 import { createApp } from '../../src/app.js';
 import { startDb, stopDb } from '../setup/db.js';
 import { assertReplicaSet } from '../../src/config/db.js';
-import driverRoutes from '../../src/routes/driver.routes.js';
-import carRoutes from '../../src/routes/car.routes.js';
-import tripRoutes from '../../src/routes/trip.routes.js';
+import { mounts } from '../../src/routes/index.js';
 
 const app = createApp();
 
@@ -66,13 +64,8 @@ describe('test db helper', () => {
   });
 });
 
-// Every method + path actually registered on the routers (mounted under /drivers, /cars, /trips).
+// Every method + path actually registered on the routers, with the prefixes they are mounted under.
 function registeredOperations() {
-  const mounts = [
-    ['/drivers', driverRoutes],
-    ['/cars', carRoutes],
-    ['/trips', tripRoutes],
-  ];
   const ops = [];
   for (const [prefix, router] of mounts) {
     for (const layer of router.stack) {
