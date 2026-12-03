@@ -50,9 +50,12 @@ export async function replaceDriver(id, data) {
   return driver;
 }
 
+// Conditional delete; on a miss, re-read to pick 404 (gone, e.g. deleted concurrently) vs 409.
 export async function deleteDriver(id) {
-  const driver = await getDriver(id);
-  if (driver.activeCar) throw new ConflictError('Driver has an active reservation or trip');
   const res = await Driver.deleteOne({ _id: id, activeCar: null });
-  if (res.deletedCount === 0) throw new ConflictError('Driver has an active reservation or trip');
+  if (res.deletedCount === 1) return;
+  const driver = await Driver.findById(id).select('activeCar');
+  if (!driver) throw new NotFoundError('Driver', id);
+  if (driver.activeCar) throw new ConflictError('Driver has an active reservation or trip');
+  throw new ConflictError('Driver was modified concurrently, retry');
 }

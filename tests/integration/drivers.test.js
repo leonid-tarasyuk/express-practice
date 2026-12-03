@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from 'vitest';
 import request from 'supertest';
 import mongoose from 'mongoose';
 import { createApp } from '../../src/app.js';
@@ -50,6 +50,10 @@ describe('drivers API', () => {
     dob.setFullYear(dob.getFullYear() - 17);
     const res = await request(app).post('/api/v1/drivers').send(valid({ dateOfBirth: dob.toISOString() }));
     expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('VALIDATION_ERROR');
+    expect(res.body.error.details).toEqual([
+      { path: 'dateOfBirth', message: 'Driver must be at least 18 years old' },
+    ]);
   });
 
   it('POST duplicate licenseNumber -> 409', async () => {
@@ -57,13 +61,50 @@ describe('drivers API', () => {
     const res = await request(app).post('/api/v1/drivers').send(valid({ email: 'other@example.com' }));
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe('DUPLICATE_KEY');
+    expect(res.body.error.message).toBe('Duplicate value for licenseNumber');
   });
 
-  it('POST with activeCar -> 400', async () => {
+  it('POST duplicate email (case-insensitive) -> 409 DUPLICATE_KEY', async () => {
+    expect((await request(app).post('/api/v1/drivers').send(valid())).status).toBe(201);
     const res = await request(app)
       .post('/api/v1/drivers')
-      .send(valid({ activeCar: new mongoose.Types.ObjectId().toString() }));
+      .send(valid({ licenseNumber: 'ZZ-99999', email: 'JOHN@example.com' }));
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('DUPLICATE_KEY');
+    expect(res.body.error.message).toBe('Duplicate value for email');
+  });
+
+  it.each([
+    ['activeCar', new mongoose.Types.ObjectId().toString()],
+    ['tripsCount', 3],
+  ])('POST with system-managed %s -> 400 naming the key', async (key, value) => {
+    const res = await request(app)
+      .post('/api/v1/drivers')
+      .send(valid({ [key]: value }));
     expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('VALIDATION_ERROR');
+    expect(res.body.error.details).toHaveLength(1);
+    expect(res.body.error.details[0].path).toBe('body');
+    expect(res.body.error.details[0].message).toContain(key);
+  });
+
+  it('PATCH with tripsCount -> 400', async () => {
+    const d = await Driver.create(valid());
+    const res = await request(app).patch(`/api/v1/drivers/${d.id}`).send({ tripsCount: 10 });
+    expect(res.status).toBe(400);
+    expect(res.body.error.details[0].message).toContain('tripsCount');
+    expect((await Driver.findById(d.id)).tripsCount).toBe(0);
+  });
+
+  it('PATCH / PUT / DELETE unknown id -> 404 NOT_FOUND', async () => {
+    const id = new mongoose.Types.ObjectId();
+    const patch = await request(app).patch(`/api/v1/drivers/${id}`).send({ firstName: 'Jack' });
+    const put = await request(app).put(`/api/v1/drivers/${id}`).send(valid());
+    const del = await request(app).delete(`/api/v1/drivers/${id}`);
+    for (const res of [patch, put, del]) {
+      expect(res.status).toBe(404);
+      expect(res.body.error).toMatchObject({ code: 'NOT_FOUND', message: `Driver with id ${id} not found` });
+    }
   });
 
   it('GET list search returns matches with total', async () => {
@@ -114,6 +155,8 @@ describe('drivers API', () => {
     const { body } = await request(app).post('/api/v1/drivers').send(valid());
     const res = await request(app).patch(`/api/v1/drivers/${body.id}`).send({ email: 'nope' });
     expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('VALIDATION_ERROR');
+    expect(res.body.error.details.map((d) => d.path)).toEqual(['body.email']);
   });
 
   it('PATCH under-18 dateOfBirth -> 400', async () => {
@@ -122,6 +165,8 @@ describe('drivers API', () => {
     dob.setFullYear(dob.getFullYear() - 10);
     const res = await request(app).patch(`/api/v1/drivers/${body.id}`).send({ dateOfBirth: dob.toISOString() });
     expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('VALIDATION_ERROR');
+    expect(res.body.error.details.map((d) => d.path)).toEqual(['dateOfBirth']);
   });
 
   it('PUT replaces, clears phone, keeps system fields', async () => {
@@ -149,6 +194,23 @@ describe('drivers API', () => {
     expect(del.status).toBe(204);
     const get = await request(app).get(`/api/v1/drivers/${body.id}`);
     expect(get.status).toBe(404);
+  });
+
+  it('DELETE that loses a race to another delete -> 404, not 409', async () => {
+    const d = await Driver.create(valid());
+    // Simulate the driver being deleted between the service's read and its conditional delete.
+    const real = Driver.deleteOne.bind(Driver);
+    const spy = vi.spyOn(Driver, 'deleteOne').mockImplementationOnce(async (filter) => {
+      await real({ _id: d._id });
+      return real(filter);
+    });
+    try {
+      const res = await request(app).delete(`/api/v1/drivers/${d.id}`);
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('DELETE driver with activeCar -> 409', async () => {
