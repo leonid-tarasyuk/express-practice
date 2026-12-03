@@ -688,7 +688,7 @@ components:
     MinYear:
       name: minYear
       in: query
-      description: Minimum production year. Must not be greater than  (400).
+      description: Minimum production year. Must not be greater than `maxYear` (otherwise 400).
       schema: { type: integer }
     MaxYear:
       name: maxYear
