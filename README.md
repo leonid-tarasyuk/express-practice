@@ -218,7 +218,11 @@ In Swagger UI, press **Authorize** and paste the token.
 
 | | `admin` | `driver` |
 |---|---|---|
-| Reads (`GET` cars, drivers, trips, stats) | yes | yes |
+| `GET /cars`, `GET /cars/:id` | yes | yes |
+| `GET /cars/:id?includeHistory=true` (history holds driver names and license numbers) | yes | 403 |
+| `GET /drivers` (list) | yes | 403 |
+| `GET /drivers/:id`, `/drivers/:id/trips`, `/drivers/:id/stats` | any driver | only their own linked driver, else 403 |
+| `GET /trips` | all trips | only their own trips (no `driverId`: filtered to theirs; another `driverId`: 403) |
 | Create, update, delete cars and drivers | yes | 403 |
 | Reserve, cancel, start, complete | any driver | only as their own linked driver, else 403 |
 | Delete a trip history entry | yes | 403 |
@@ -226,7 +230,8 @@ In Swagger UI, press **Authorize** and paste the token.
 
 - `POST /auth/register` always creates a `driver` user with no linked driver. A `role` (or any other extra field) in the body is rejected with 400.
 - An admin links a user to a driver with `PATCH /auth/users/:id` `{ "driverId": "..." }` (`null` unlinks; 404 if the driver does not exist, 409 if it is linked to another user). The same endpoint changes `role`.
-- A `driver` user may reserve only with their own `driverId` in the body. For cancel, start and complete (keyed by `carId`) the service compares the car's `currentRun.driver` with the user's driver inside the trip transaction, and the write is conditional on it. A driver user without a linked driver gets 403 for every trip action.
+- A `driver` user may reserve only with their own `driverId` in the body. For cancel, start and complete (keyed by `carId`) the service compares the car's `currentRun.driver` with the user's driver inside the trip transaction, and the write is conditional on it. A driver user without a linked driver gets 403 for every trip action and every driver-related read (`/drivers/...`, `GET /trips`).
+- Driver personal data (email, phone, date of birth, license number) and trip history are therefore visible only to admins and to the driver themself. The checks are the `authorizeActor` / `authorizeOwnDriver` middleware (`src/middleware/auth.js`) and, where they depend on the validated query (`GET /trips`, `includeHistory`), the controllers.
 
 ### First admin
 
@@ -234,7 +239,7 @@ Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` (both or neither). On start-up, after con
 
 ## API endpoints
 
-Base path: `/api/v1`. All endpoints except register and login need a Bearer token; writes on drivers and cars are admin-only (see [Authentication](#authentication)). Lists accept `page` (default 1) and `limit` (default 20, max 100) and return `{ items, page, limit, total }`. An empty query parameter (for example `?minFuel=`) is treated as absent. Full request and response schemas are in Swagger UI.
+Base path: `/api/v1`. All endpoints except register and login need a Bearer token; writes on drivers and cars, the driver list and car history are admin-only, and a driver user reads only their own driver data and trips (see [Authentication](#authentication)). Lists accept `page` (default 1) and `limit` (default 20, max 100) and return `{ items, page, limit, total }`. An empty query parameter (for example `?minFuel=`) is treated as absent. Full request and response schemas are in Swagger UI.
 
 ### Auth
 
@@ -309,7 +314,7 @@ Every error uses the same shape:
 | `BAD_REQUEST` | 400 | other malformed request rejected by the body parser (e.g. aborted request) |
 | `UNAUTHORIZED` | 401 | missing, malformed, wrongly signed or expired token; the token's user no longer exists (`/auth/me`) |
 | `INVALID_CREDENTIALS` | 401 | login with an unknown email or a wrong password |
-| `FORBIDDEN` | 403 | the role may not do this, or a driver user acts for another driver / has no linked driver |
+| `FORBIDDEN` | 403 | the role may not do this, or a driver user reads or acts for another driver / has no linked driver |
 | `NOT_FOUND` | 404 | unknown resource or route |
 | `CONFLICT` | 409 | wrong state for the action, driver cannot book, concurrent change |
 | `DUPLICATE_KEY` | 409 | unique index violation (MongoDB error 11000), e.g. two concurrent registrations with one email |

@@ -15,7 +15,7 @@ import * as ctrl from '../controllers/car.controller.js';
 const router = Router();
 const adminOnly = authorize(ROLE.ADMIN);
 
-// Reads: any authenticated user. Writes: admin.
+// Reads: any authenticated user (includeHistory=true: admin, checked in the controller). Writes: admin.
 router.use(authenticate);
 
 router.get('/', validate({ query: listCarsQuery }), ctrl.list);

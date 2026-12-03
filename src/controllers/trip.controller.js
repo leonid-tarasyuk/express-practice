@@ -24,7 +24,16 @@ export async function complete(req, res) {
 }
 
 export async function list(req, res) {
-  res.json(await service.listTrips(req.validated.query));
+  const query = { ...req.validated.query };
+  const actor = tripActor(req.user);
+  if (actor) {
+    // A driver user sees only their own trips.
+    if (query.driverId && query.driverId.toLowerCase() !== actor.driverId) {
+      throw new ForbiddenError('You may only list your own trips');
+    }
+    query.driverId = actor.driverId;
+  }
+  res.json(await service.listTrips(query));
 }
 
 export async function removeHistory(req, res) {

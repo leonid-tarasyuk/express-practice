@@ -29,9 +29,10 @@ info:
     `POST /auth/login`, `GET /health` and the docs. Get a token from `POST /auth/login`; it expires after
     `JWT_EXPIRES_IN` (default 1 hour). Roles:
     - `admin`: everything.
-    - `driver` (every self-registered user): all reads; trip actions (reserve, cancel, start, complete) only as
-      the driver their account is linked to (an admin links it with `PATCH /auth/users/{id}`). Acting for
-      another driver, or with no linked driver, is 403 `FORBIDDEN`.
+    - `driver` (every self-registered user): car reads (without `includeHistory`); their own driver record,
+      trips and stats; trip actions (reserve, cancel, start, complete) only as the driver their account is
+      linked to (an admin links it with `PATCH /auth/users/{id}`). The driver list, other drivers' data, and
+      anything driver-related without a linked driver are 403 `FORBIDDEN`.
 
     The role and linked driver are read from the token, so a change applies from the user's next login.
 servers:
@@ -240,6 +241,8 @@ paths:
         Without `includeHistory` the `history` field is omitted. With it, `history[].driver` and
         `currentRun.driver` are populated with driver details. If a history entry's driver has since been
         deleted, its `driver` stays the plain driver id and `driverSnapshot` still holds the name.
+        Any authenticated user may read a car; `includeHistory=true` is admin-only (403 for a `driver` user),
+        because the history holds driver names and license numbers.
       operationId: getCar
       parameters:
         - $ref: '#/components/parameters/IncludeHistory'
@@ -252,6 +255,7 @@ paths:
               example: *carFree
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
@@ -342,7 +346,7 @@ paths:
     get:
       tags: [Drivers]
       summary: List drivers
-      description: Sorted by last name, first name. `activeCar` is populated with `vin`, `registrationNumber` and `status`.
+      description: Admin only. Sorted by last name, first name. `activeCar` is populated with `vin`, `registrationNumber` and `status`.
       operationId: listDrivers
       parameters:
         - $ref: '#/components/parameters/Page'
@@ -359,6 +363,7 @@ paths:
               example: { items: [*driver], page: 1, limit: 20, total: 1 }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
     post:
@@ -399,6 +404,7 @@ paths:
     get:
       tags: [Drivers]
       summary: Get a driver
+      description: Admin, or the `driver` user linked to this driver (403 otherwise).
       operationId: getDriver
       responses:
         '200':
@@ -409,6 +415,7 @@ paths:
               example: *driver
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
@@ -492,7 +499,9 @@ paths:
     get:
       tags: [Drivers]
       summary: List a driver's completed trips
-      description: Newest first. `from` / `to` filter on the trip end time (inclusive).
+      description: |
+        Newest first. `from` / `to` filter on the trip end time (inclusive).
+        Admin, or the `driver` user linked to this driver (403 otherwise).
       operationId: listDriverTrips
       parameters:
         - $ref: '#/components/parameters/From'
@@ -508,6 +517,7 @@ paths:
               example: { items: [*tripListItem], page: 1, limit: 20, total: 1 }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
@@ -518,7 +528,7 @@ paths:
     get:
       tags: [Drivers]
       summary: Driver trip statistics
-      description: A driver without trips gets zeros.
+      description: A driver without trips gets zeros. Admin, or the `driver` user linked to this driver (403 otherwise).
       operationId: getDriverStats
       responses:
         '200':
@@ -529,6 +539,7 @@ paths:
               example: { tripsCount: 3, totalDistance: 142.5, totalDurationMinutes: 96 }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
@@ -537,7 +548,10 @@ paths:
     get:
       tags: [Trips]
       summary: List completed trips
-      description: Newest first, across all cars. Filter by driver, car and end-time range.
+      description: |
+        Newest first, across all cars. Filter by driver, car and end-time range.
+        An admin sees all trips. A `driver` user sees only their own: without `driverId` the list is filtered to
+        their driver, another `driverId` is 403, and a user with no linked driver gets 403.
       operationId: listTrips
       parameters:
         - $ref: '#/components/parameters/DriverIdFilter'
@@ -555,6 +569,7 @@ paths:
               example: { items: [*tripListItem], page: 1, limit: 20, total: 1 }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
 
@@ -965,7 +980,7 @@ components:
               code: INVALID_CREDENTIALS
               message: Invalid email or password
     Forbidden:
-      description: The user's role may not do this, or a driver user acts for another driver (`FORBIDDEN`).
+      description: The user's role may not do this, or a driver user reads or acts for another driver, or has no linked driver (`FORBIDDEN`).
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }

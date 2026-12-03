@@ -23,13 +23,25 @@ export function authorize(...roles) {
   };
 }
 
-// Trip writes: an admin, or a driver user linked to a Driver (which driver is checked per action).
-export function authorizeTripActor(req, res, next) {
+// An admin, or a driver user linked to a Driver. Which driver they may act on or read is
+// checked per route (authorizeOwnDriver, tripActor). Used for trip actions and driver-scoped reads.
+export function authorizeActor(req, res, next) {
   const { role, driverId } = req.user ?? {};
   if (role === ROLE.ADMIN) return next();
   if (role === ROLE.DRIVER && driverId) return next();
   next(new ForbiddenError(role === ROLE.DRIVER ? 'Your account is not linked to a driver' : undefined));
 }
 
-// What a trip service call may act on: null = any run (admin), else only this driver's own run.
-export const tripActor = (user) => (user.role === ROLE.ADMIN ? null : { driverId: String(user.driverId) });
+// Must run after authorizeActor: an admin, or the driver user whose linked driver is req.params.id.
+export function authorizeOwnDriver(req, res, next) {
+  const actor = tripActor(req.user);
+  if (actor && actor.driverId !== String(req.params.id).toLowerCase()) {
+    return next(new ForbiddenError("You may only access your own driver's data"));
+  }
+  next();
+}
+
+// What a trip call may act on or read: null = anything (admin), else only this driver's own runs/trips.
+export function tripActor(user) {
+  return user.role === ROLE.ADMIN ? null : { driverId: String(user.driverId) };
+}

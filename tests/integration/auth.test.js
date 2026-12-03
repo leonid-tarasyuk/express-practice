@@ -169,11 +169,9 @@ describe('role-based access', () => {
     expect(asAdmin.status).toBe(201);
   });
 
-  it('reads are open to any authenticated user', async () => {
+  it('car reads are open to any authenticated user (driver data rules: access.test.js)', async () => {
     const header = await authHeader('driver');
     expect((await request(app).get('/api/v1/cars').set(header)).status).toBe(200);
-    expect((await request(app).get('/api/v1/drivers').set(header)).status).toBe(200);
-    expect((await request(app).get('/api/v1/trips').set(header)).status).toBe(200);
   });
 
   it('driver writes and car deletes are admin-only', async () => {
