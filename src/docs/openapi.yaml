@@ -277,7 +277,10 @@ paths:
     delete:
       tags: [Cars]
       summary: Delete a car
-      description: A `Reserved` or `In Use` car cannot be deleted (409).
+      description: |
+        A `Reserved` or `In Use` car cannot be deleted (409). A car with trip history cannot be deleted
+        either (409), because the history is stored inside the car: set its status to `Unavailable` to
+        retire it instead.
       operationId: deleteCar
       responses:
         '204': { description: Car deleted. }

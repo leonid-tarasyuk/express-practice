@@ -172,6 +172,38 @@ describe('cars API', () => {
     expect((await request(app).delete(`${URL}/${busy.id}`)).status).toBe(409);
   });
 
+  it('DELETE a Free car with trip history -> 409, car kept', async () => {
+    const driver = await makeDriver();
+    const car = await seed({
+      history: [
+        {
+          driver: driver._id,
+          startedAt: new Date('2026-01-01T10:00:00Z'),
+          endedAt: new Date('2026-01-01T11:00:00Z'),
+          startMileage: 100,
+          endMileage: 112,
+          startFuelLevel: 90,
+          endFuelLevel: 80,
+        },
+      ],
+    });
+    const res = await request(app).delete(`${URL}/${car.id}`);
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('CONFLICT');
+    expect(res.body.error.message).toMatch(/trip history/);
+    expect(res.body.error.message).toMatch(/Unavailable/);
+    const fresh = await Car.findById(car._id);
+    expect(fresh).not.toBeNull();
+    expect(fresh.history).toHaveLength(1);
+  });
+
+  it('DELETE a Free car without history -> 204, gone; unknown id -> 404', async () => {
+    const car = await seed();
+    expect((await request(app).delete(`${URL}/${car.id}`)).status).toBe(204);
+    expect(await Car.findById(car._id)).toBeNull();
+    expect((await request(app).delete(`${URL}/${car.id}`)).status).toBe(404);
+  });
+
   it('save hook rejects Reserved without currentRun', async () => {
     await expect(Car.create(valid({ status: 'Reserved' }))).rejects.toThrow(/currentRun/);
   });

@@ -106,12 +106,20 @@ export const updateCar = (id, data) => applyUpdate(id, data, { partial: true });
 // Full replace of client-managed fields; currentRun/history are never touched.
 export const replaceCar = (id, data) => applyUpdate(id, data, { partial: false });
 
+// A car with trip history is never deleted: the history lives inside the car document.
+// Both conditions sit in the delete filter, so a concurrent reserve/complete cannot slip in.
 export async function deleteCar(id) {
-  const car = await Car.findById(id).select('status');
+  const res = await Car.deleteOne({ _id: id, status: { $nin: LOCKED }, 'history.0': { $exists: false } });
+  if (res.deletedCount === 1) return;
+
+  // Nothing deleted: re-read to pick 404 vs 409 and the reason.
+  const car = await Car.findById(id).select({ status: 1, history: { $slice: 1 } }).lean();
   if (!car) throw new NotFoundError('Car', id);
   if (LOCKED.includes(car.status)) {
     throw new ConflictError(`Cannot delete a car that is "${car.status}"`);
   }
-  const res = await Car.deleteOne({ _id: id, status: { $nin: LOCKED } });
-  if (res.deletedCount === 0) throw new ConflictError('Car is reserved or in use');
+  if (car.history?.length) {
+    throw new ConflictError('Cannot delete a car with trip history; set its status to "Unavailable" to retire it');
+  }
+  throw new ConflictError('Car was modified concurrently, retry');
 }

@@ -112,7 +112,7 @@ A `pre('save')` hook keeps `status` and `currentRun` consistent: a `Reserved` or
 
 ### Embedded vs referenced
 
-- **Trip history is embedded in the car.** The assignment says a car contains its trip history. Trips are always read together with their car and are only ever appended to one car. Embedding also means a completed trip is written in the same atomic update as the car's new status. The trade-off: the array grows over time (a document is limited to 16 MB), so for a very large fleet a separate `trips` collection would be the next step. List and detail endpoints exclude `history` by default (`select('-history')`).
+- **Trip history is embedded in the car.** The assignment says a car contains its trip history. Trips are always read together with their car and are only ever appended to one car. Embedding also means a completed trip is written in the same atomic update as the car's new status. The trade-off: the array grows over time (a document is limited to 16 MB), so for a very large fleet a separate `trips` collection would be the next step. List and detail endpoints exclude `history` by default (`select('-history')`). Because the history lives inside the car, a car with any history cannot be deleted (409): retire it by setting its status to `Unavailable`, which keeps its trips.
 - **The driver is referenced by ObjectId** (`history.driver`, `currentRun.driver`, `Driver.activeCar`). A driver is an independent entity with its own lifecycle and is shared by many cars, so duplicating it into every trip would make updates hard.
 - **A `driverSnapshot` is stored in each trip.** If a driver is later renamed or deleted, the old trip still shows who drove. Trip queries use the live driver when it exists and fall back to the snapshot.
 
@@ -135,7 +135,7 @@ stateDiagram-v2
 
 - `Free`, `Reserved` and `In Use` change only through the trip endpoints (`reserve`, `cancel`, `start`, `complete`).
 - `Unavailable` and `In Service` are set manually through `PATCH`/`PUT /cars/:id`. A manual change is refused (409) while the car is `Reserved` or `In Use`.
-- A car that is `Reserved` or `In Use` cannot be deleted.
+- A car that is `Reserved` or `In Use`, or that has trip history, cannot be deleted.
 - Any trip action from the wrong state returns 409 `CONFLICT`. The rules live in `src/domain/carStatus.js`.
 
 A driver may hold only one car at a time (`activeCar`). A blocked driver or a driver with an expired license cannot reserve.
@@ -203,7 +203,7 @@ Base path: `/api/v1`. Lists accept `page` (default 1) and `limit` (default 20, m
 | POST | `/cars` | Create (201) |
 | PATCH | `/cars/:id` | Partial update (`production` may be partial) |
 | PUT | `/cars/:id` | Replace client-managed fields (`currentRun` and `history` are never touched) |
-| DELETE | `/cars/:id` | Delete (204). 409 if `Reserved` or `In Use` |
+| DELETE | `/cars/:id` | Delete (204). 409 if `Reserved` or `In Use`, or if the car has trip history (set `status` to `Unavailable` to retire it instead) |
 
 Note on `near`: MongoDB cannot count documents for `$nearSphere`, so with `near` the returned `total` equals the size of the current page, not the number of all matching cars. Results are ordered by distance.
 
