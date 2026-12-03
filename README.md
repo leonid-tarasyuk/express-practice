@@ -272,7 +272,7 @@ With Docker Compose you need no `.env`: compose supplies defaults (`CORS_ORIGINS
 
 ## Run with Docker
 
-Requires Docker with Compose v2.
+Requires Docker with Compose v2.24 or newer (`docker-compose.yml` uses `env_file` with `required: false`, which older versions reject).
 
 ```bash
 docker compose up --build -d     # build and start the API and MongoDB
