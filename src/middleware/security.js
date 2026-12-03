@@ -7,15 +7,24 @@ export const securityHeaders = helmet();
 
 export const corsMiddleware = cors({ origin: config.corsOrigins });
 
-export const limiter = rateLimit({
+// Factory so tests can build a limiter with their own limits (the app's one is skipped in tests).
+export function createLimiter({ windowMs, max, skip = () => false }) {
+  return rateLimit({
+    windowMs,
+    limit: max,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip,
+    handler: (req, res) => {
+      res.status(429).json({
+        error: { status: 429, code: 'RATE_LIMITED', message: 'Too many requests, please try again later' },
+      });
+    },
+  });
+}
+
+export const limiter = createLimiter({
   windowMs: config.rateLimit.windowMs,
-  limit: config.rateLimit.max,
-  standardHeaders: true,
-  legacyHeaders: false,
+  max: config.rateLimit.max,
   skip: () => config.nodeEnv === 'test',
-  handler: (req, res) => {
-    res.status(429).json({
-      error: { status: 429, code: 'RATE_LIMITED', message: 'Too many requests, please try again later' },
-    });
-  },
 });
