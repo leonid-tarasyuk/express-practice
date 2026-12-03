@@ -52,7 +52,7 @@ src/
   utils/errors.js      AppError, NotFoundError, ConflictError, BadRequestError
   docs/                openapi.yaml and the Swagger UI setup
 tests/
-  unit/                pure logic tests (state rules, error handler)
+  unit/                tests without a database (state rules, error handler, validate, config, rate limiter)
   integration/         HTTP tests against a real in-memory MongoDB replica set
   setup/db.js          starts MongoMemoryReplSet
 ```
@@ -138,7 +138,7 @@ stateDiagram-v2
 - A car that is `Reserved` or `In Use`, or that has trip history, cannot be deleted.
 - Any trip action from the wrong state returns 409 `CONFLICT`. The rules live in `src/domain/carStatus.js`.
 
-A driver may hold only one car at a time (`activeCar`). A blocked driver or a driver with an expired license cannot reserve.
+A driver may hold only one car at a time (`activeCar`). A blocked driver or a driver with an expired license cannot reserve, and cannot start a trip on a car they reserved earlier (409, the car stays `Reserved`).
 
 ## Concurrency and atomicity
 
