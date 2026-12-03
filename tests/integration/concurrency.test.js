@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../../src/app.js';
 import { Car } from '../../src/models/car.model.js';
@@ -82,5 +82,30 @@ describe('reservation concurrency', () => {
       }
     }
     expect(String((await Driver.findById(driver._id)).activeCar)).toBe(winnerId);
+  });
+});
+
+describe('reservation rollback', () => {
+  it('driver claim failing after the car update rolls the car back to Free', async () => {
+    const car = await makeCar();
+    const driver = await makeDriver();
+    // The driver passes canBook on read, then loses the claim (as if another reservation won it).
+    const spy = vi.spyOn(Driver, 'findOneAndUpdate').mockResolvedValueOnce(null);
+    let res;
+    let claimCalls;
+    try {
+      res = await reserve(car._id, driver._id);
+      claimCalls = spy.mock.calls.length;
+    } finally {
+      spy.mockRestore();
+    }
+    expect(claimCalls).toBe(1);
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).toBe('Driver already has an active reservation or trip');
+
+    const fresh = await Car.findById(car._id);
+    expect(fresh.status).toBe('Free');
+    expect(fresh.currentRun).toBeNull();
+    expect((await Driver.findById(driver._id)).activeCar).toBeNull();
   });
 });
