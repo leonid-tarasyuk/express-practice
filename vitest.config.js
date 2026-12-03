@@ -18,6 +18,7 @@ export default defineConfig({
       CORS_ORIGINS: 'http://allowed.test',
       RATE_LIMIT_WINDOW_MS: '60000',
       RATE_LIMIT_MAX: '100',
+      JWT_SECRET: 'test-only-jwt-secret-0123456789-abcdef',
     },
   },
 });

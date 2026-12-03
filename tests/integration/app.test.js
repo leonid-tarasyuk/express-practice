@@ -106,13 +106,30 @@ describe('API documentation', () => {
 
   it('declares the required tags, schemas and shared responses', async () => {
     const { body: spec } = await request(app).get('/api-docs.json');
-    expect(spec.tags.map((t) => t.name).sort()).toEqual(['Cars', 'Drivers', 'Trips']);
+    expect(spec.tags.map((t) => t.name).sort()).toEqual(['Auth', 'Cars', 'Drivers', 'Trips']);
     for (const n of ['Car', 'CarCreate', 'CarUpdate', 'Production', 'GeoPoint', 'CurrentRun', 'Trip', 'Driver',
-      'DriverCreate', 'DriverUpdate', 'ReservationRequest', 'CompleteTripRequest', 'Error']) {
+      'DriverCreate', 'DriverUpdate', 'ReservationRequest', 'CompleteTripRequest', 'Error', 'User',
+      'RegisterRequest', 'LoginRequest', 'TokenResponse', 'UserUpdate']) {
       expect(spec.components.schemas[n], n).toBeDefined();
     }
-    for (const n of ['BadRequest', 'NotFound', 'Conflict', 'TooManyRequests', 'InternalError']) {
+    for (const n of ['BadRequest', 'Unauthorized', 'InvalidCredentials', 'Forbidden', 'NotFound', 'Conflict',
+      'TooManyRequests', 'InternalError']) {
       expect(spec.components.responses[n].content['application/json'].example, n).toBeDefined();
     }
+  });
+
+  it('requires bearerAuth everywhere except register and login', async () => {
+    const { body: spec } = await request(app).get('/api-docs.json');
+    expect(spec.components.securitySchemes.bearerAuth).toMatchObject({ type: 'http', scheme: 'bearer' });
+    expect(spec.security).toEqual([{ bearerAuth: [] }]);
+    const publicOps = [];
+    for (const [path, item] of Object.entries(spec.paths)) {
+      for (const [method, op] of Object.entries(item)) {
+        if (!op.responses) continue;
+        if (Array.isArray(op.security) && op.security.length === 0) publicOps.push(`${method.toUpperCase()} ${path}`);
+        else expect(op.responses['401'], `${method} ${path}`).toBeDefined();
+      }
+    }
+    expect(publicOps.sort()).toEqual(['POST /auth/login', 'POST /auth/register']);
   });
 });

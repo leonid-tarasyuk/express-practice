@@ -9,7 +9,8 @@ info:
     transaction with conditional writes.
 
     **Errors** always use one shape: `{ "error": { "status", "code", "message", "details"? } }`.
-    Codes: `VALIDATION_ERROR` (400), `INVALID_JSON` (400, malformed request body), `NOT_FOUND` (404),
+    Codes: `VALIDATION_ERROR` (400), `INVALID_JSON` (400, malformed request body), `UNAUTHORIZED` (401, missing,
+    invalid or expired token), `INVALID_CREDENTIALS` (401, failed login), `FORBIDDEN` (403), `NOT_FOUND` (404),
     `CONFLICT` (409), `DUPLICATE_KEY` (409, unique field already taken), `PAYLOAD_TOO_LARGE` (413, body
     over 100 kb), `UNSUPPORTED_MEDIA_TYPE` (415), `BAD_REQUEST` (400, other body-parser errors), `RATE_LIMITED` (429),
     `INTERNAL_ERROR` (500).
@@ -23,11 +24,24 @@ info:
     **Dates** in requests (`dateOfBirth`, `licenseExpiresAt`, `production.manufacturedAt`, the `from`/`to`
     query parameters) accept an ISO 8601 date (`1990-05-17`) or date-time (`1990-05-17T00:00:00Z`).
     Responses always return full date-times.
+
+    **Authentication.** Every endpoint needs `Authorization: Bearer <token>` except `POST /auth/register`,
+    `POST /auth/login`, `GET /health` and the docs. Get a token from `POST /auth/login`; it expires after
+    `JWT_EXPIRES_IN` (default 1 hour). Roles:
+    - `admin`: everything.
+    - `driver` (every self-registered user): all reads; trip actions (reserve, cancel, start, complete) only as
+      the driver their account is linked to (an admin links it with `PATCH /auth/users/{id}`). Acting for
+      another driver, or with no linked driver, is 403 `FORBIDDEN`.
+
+    The role and linked driver are read from the token, so a change applies from the user's next login.
 servers:
   - url: /api/v1
-# The API has no authentication.
-security: []
+# Bearer JWT on every operation unless the operation sets `security: []`.
+security:
+  - bearerAuth: []
 tags:
+  - name: Auth
+    description: Registration, login and user administration.
   - name: Cars
     description: Car CRUD, filtering and geo search.
   - name: Drivers
@@ -136,6 +150,20 @@ x-fixtures:
     startFuelLevel: 80
     endFuelLevel: 71
     fuelUsed: 9
+  user: &user
+    _id: 665f1c2e8a1b2c3d4e5f6a7e
+    email: anna@example.com
+    role: driver
+    driver: null
+    createdAt: '2026-01-10T09:00:00.000Z'
+    updatedAt: '2026-01-10T09:00:00.000Z'
+  userLinked: &userLinked
+    _id: 665f1c2e8a1b2c3d4e5f6a7e
+    email: anna@example.com
+    role: driver
+    driver: 665f1c2e8a1b2c3d4e5f6a7c
+    createdAt: '2026-01-10T09:00:00.000Z'
+    updatedAt: '2026-01-11T09:00:00.000Z'
 
 paths:
   /cars:
@@ -168,6 +196,7 @@ paths:
               schema: { $ref: '#/components/schemas/PaginatedCars' }
               example: { items: [*carFree], page: 1, limit: 20, total: 1 }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
     post:
@@ -195,6 +224,8 @@ paths:
               schema: { $ref: '#/components/schemas/Car' }
               example: *carFree
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/DuplicateKey' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
@@ -220,6 +251,7 @@ paths:
               schema: { $ref: '#/components/schemas/Car' }
               example: *carFree
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
@@ -245,6 +277,8 @@ paths:
               schema: { $ref: '#/components/schemas/Car' }
               example: *carFree
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
@@ -280,6 +314,8 @@ paths:
               schema: { $ref: '#/components/schemas/Car' }
               example: *carFree
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
@@ -295,6 +331,8 @@ paths:
       responses:
         '204': { description: Car deleted. }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
@@ -320,6 +358,7 @@ paths:
               schema: { $ref: '#/components/schemas/PaginatedDrivers' }
               example: { items: [*driver], page: 1, limit: 20, total: 1 }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
     post:
@@ -348,6 +387,8 @@ paths:
               schema: { $ref: '#/components/schemas/Driver' }
               example: *driver
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/DuplicateKey' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
@@ -367,6 +408,7 @@ paths:
               schema: { $ref: '#/components/schemas/Driver' }
               example: *driver
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
@@ -389,6 +431,8 @@ paths:
               schema: { $ref: '#/components/schemas/Driver' }
               example: *driver
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/DuplicateKey' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
@@ -421,6 +465,8 @@ paths:
               schema: { $ref: '#/components/schemas/Driver' }
               example: *driver
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/DuplicateKey' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
@@ -433,6 +479,8 @@ paths:
       responses:
         '204': { description: Driver deleted. }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
@@ -459,6 +507,7 @@ paths:
               schema: { $ref: '#/components/schemas/PaginatedTripListItems' }
               example: { items: [*tripListItem], page: 1, limit: 20, total: 1 }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
@@ -479,6 +528,7 @@ paths:
               schema: { $ref: '#/components/schemas/DriverStats' }
               example: { tripsCount: 3, totalDistance: 142.5, totalDurationMinutes: 96 }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
@@ -504,6 +554,7 @@ paths:
               schema: { $ref: '#/components/schemas/PaginatedTripListItems' }
               example: { items: [*tripListItem], page: 1, limit: 20, total: 1 }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
 
@@ -512,7 +563,8 @@ paths:
       tags: [Trips]
       summary: Reserve a car
       description: |
-        Moves the car `Free -> Reserved` and links the driver. 404 if the car or driver does not exist.
+        Moves the car `Free -> Reserved` and links the driver. A `driver` user may reserve only for their own
+        linked `driverId` (403 otherwise). 404 if the car or driver does not exist.
         409 if the car is not `Free`, or the driver is blocked, has an expired license, or already has an
         active reservation or trip.
       operationId: reserveCar
@@ -530,6 +582,8 @@ paths:
               schema: { $ref: '#/components/schemas/Car' }
               example: *carReserved
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
@@ -541,7 +595,9 @@ paths:
     delete:
       tags: [Trips]
       summary: Cancel a reservation
-      description: Moves the car `Reserved -> Free` and releases the driver. 409 if the car is not `Reserved`.
+      description: |
+        Moves the car `Reserved -> Free` and releases the driver. 409 if the car is not `Reserved`.
+        A `driver` user may cancel only their own reservation (403 otherwise).
       operationId: cancelReservation
       responses:
         '200':
@@ -551,6 +607,8 @@ paths:
               schema: { $ref: '#/components/schemas/Car' }
               example: *carFree
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
@@ -565,7 +623,7 @@ paths:
       description: |
         Moves the car `Reserved -> In Use` and records the start mileage, fuel level and time. 409 if the car
         is not `Reserved`, or if the reserving driver has been blocked or their license has expired since the
-        reservation (the car stays `Reserved`).
+        reservation (the car stays `Reserved`). A `driver` user may start only their own reservation (403 otherwise).
       operationId: startTrip
       responses:
         '200':
@@ -575,6 +633,8 @@ paths:
               schema: { $ref: '#/components/schemas/Car' }
               example: *carInUse
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
@@ -590,6 +650,7 @@ paths:
         Moves the car `In Use -> Free`, stores the trip in the car history, updates mileage, fuel level and
         (optionally) location, and increments the driver's `tripsCount`. 400 if `mileage` is below the trip
         start mileage or below the car's current mileage (mileage never decreases). 409 if the car is not `In Use`.
+        A `driver` user may complete only their own trip (403 otherwise).
       operationId: completeTrip
       requestBody:
         required: true
@@ -613,6 +674,8 @@ paths:
                   trip: { $ref: '#/components/schemas/Trip' }
               example: { car: *carAfterTrip, trip: *trip }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
@@ -625,16 +688,125 @@ paths:
     delete:
       tags: [Trips]
       summary: Delete a history entry
-      description: Removes one completed trip from the car's history and decrements that driver's `tripsCount` (never below 0), in one transaction.
+      description: Removes one completed trip from the car's history and decrements that driver's `tripsCount` (never below 0), in one transaction. Admin only.
       operationId: deleteHistoryEntry
       responses:
         '204': { description: History entry deleted. }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Register
+      description: |
+        Creates a user with role `driver` and no linked driver. Public. The email is stored lower-case.
+        The password needs at least 8 characters (at most 72 bytes) with at least one letter and one digit.
+        Other fields (e.g. `role`) are rejected with 400. 409 if the email is already registered.
+      operationId: register
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+            example: { email: anna@example.com, password: secret123 }
+      responses:
+        '201':
+          description: User created. The password is never returned.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+              example: *user
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Log in
+      description: "Returns a JWT for the `Authorization: Bearer` header. Public."
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+            example: { email: anna@example.com, password: secret123 }
+      responses:
+        '200':
+          description: Logged in.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenResponse' }
+              example: { token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiZHJpdmVyIn0.c2lnbmF0dXJl }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/InvalidCredentials' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Current user
+      description: The user the token belongs to. 401 if the user no longer exists.
+      operationId: getMe
+      responses:
+        '200':
+          description: The current user.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+              example: *user
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /auth/users/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdParam'
+    patch:
+      tags: [Auth]
+      summary: Change a user's role or linked driver
+      description: |
+        Admin only. `driverId` links the user to an existing driver (404 if there is none, 409 if that driver
+        is already linked to another user); `null` unlinks. The user gets the change with their next login.
+      operationId: updateUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UserUpdate' }
+            example: { driverId: 665f1c2e8a1b2c3d4e5f6a7c }
+      responses:
+        '200':
+          description: The updated user.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+              example: *userLinked
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token from `POST /auth/login`.
   parameters:
     IdParam:
       name: id
@@ -772,8 +944,38 @@ components:
               message: Invalid request
               details:
                 - { path: params.id, message: Invalid ObjectId }
+    Unauthorized:
+      description: "The `Authorization: Bearer` token is missing, invalid or expired (`UNAUTHORIZED`)."
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error:
+              status: 401
+              code: UNAUTHORIZED
+              message: Authentication required
+    InvalidCredentials:
+      description: Unknown email or wrong password (same message for both, `INVALID_CREDENTIALS`).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error:
+              status: 401
+              code: INVALID_CREDENTIALS
+              message: Invalid email or password
+    Forbidden:
+      description: The user's role may not do this, or a driver user acts for another driver (`FORBIDDEN`).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error:
+              status: 403
+              code: FORBIDDEN
+              message: You do not have permission to perform this action
     NotFound:
-      description: The car, driver or trip does not exist, or the route is unknown.
+      description: The car, driver, user or trip does not exist, or the route is unknown.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
@@ -849,6 +1051,9 @@ components:
                 - VALIDATION_ERROR
                 - INVALID_JSON
                 - BAD_REQUEST
+                - UNAUTHORIZED
+                - INVALID_CREDENTIALS
+                - FORBIDDEN
                 - NOT_FOUND
                 - CONFLICT
                 - DUPLICATE_KEY
@@ -1150,3 +1355,50 @@ components:
         page: { type: integer }
         limit: { type: integer }
         total: { type: integer }
+    User:
+      type: object
+      required: [_id, email, role, driver, createdAt, updatedAt]
+      properties:
+        _id: { $ref: '#/components/schemas/ObjectId' }
+        email: { type: string, format: email }
+        role: { type: string, enum: [admin, driver] }
+        driver:
+          type: string
+          pattern: '^[0-9a-fA-F]{24}$'
+          nullable: true
+          description: The linked driver's id, or `null`.
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    RegisterRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password:
+          type: string
+          minLength: 8
+          description: At least 8 characters (at most 72 bytes), with at least one letter and one digit.
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 1 }
+    TokenResponse:
+      type: object
+      required: [token]
+      properties:
+        token: { type: string, description: 'JWT (HS256). Claims: sub (user id), role, driverId, iat, exp.' }
+    UserUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        role: { type: string, enum: [admin, driver] }
+        driverId:
+          type: string
+          pattern: '^[0-9a-fA-F]{24}$'
+          nullable: true
+          description: Driver to link, or `null` to unlink.

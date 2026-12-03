@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { Car } from '../models/car.model.js';
 import { Driver } from '../models/driver.model.js';
 import { assertTransition, CAR_STATUS } from '../domain/carStatus.js';
-import { NotFoundError, ConflictError, BadRequestError } from '../utils/errors.js';
+import { NotFoundError, ConflictError, BadRequestError, ForbiddenError } from '../utils/errors.js';
 
 const DRIVER_FIELDS = 'firstName lastName licenseNumber';
 
@@ -27,6 +27,13 @@ async function explainMiss(carId, action, session) {
   assertTransition(action, car.status);
   // Status matched on re-read: the car changed between the two reads.
   throw new ConflictError(`Car was modified concurrently, retry`);
+}
+
+// actor: null = may act on any run (admin); { driverId } = only on that driver's own run.
+function assertOwnRun(actor, runDriverId) {
+  if (actor && String(runDriverId) !== actor.driverId) {
+    throw new ForbiddenError('This reservation or trip belongs to another driver');
+  }
 }
 
 export async function reserveCar({ carId, driverId }) {
@@ -56,11 +63,20 @@ export async function reserveCar({ carId, driverId }) {
   });
 }
 
-export async function cancelReservation({ carId }) {
+export async function cancelReservation({ carId, actor = null }) {
   return withTransaction(async (session) => {
+    const filter = { _id: carId, status: CAR_STATUS.RESERVED };
+    if (actor) {
+      // Drivers may cancel only their own reservation: check it, then make the write conditional on it.
+      const current = await Car.findById(carId).select('status currentRun').session(session);
+      if (!current) throw new NotFoundError('Car', carId);
+      assertTransition('cancel', current.status);
+      assertOwnRun(actor, current.currentRun?.driver);
+      filter['currentRun.driver'] = actor.driverId;
+    }
     // new: false returns the pre-update document, so we learn which driver to release.
     const before = await Car.findOneAndUpdate(
-      { _id: carId, status: CAR_STATUS.RESERVED },
+      filter,
       { $set: { status: CAR_STATUS.FREE }, $unset: { currentRun: 1 } },
       { new: false, session, projection: { currentRun: 1 } },
     );
@@ -83,7 +99,7 @@ export async function cancelReservation({ carId }) {
 // the car with one conditional pipeline update. The pipeline copies mileage/fuelLevel from the
 // same document in the same write and leaves currentRun.driver/reservedAt untouched.
 // The transaction gives the driver read and the car write one consistent snapshot.
-export async function startTrip({ carId }) {
+export async function startTrip({ carId, actor = null }) {
   return withTransaction(async (session) => {
     const now = new Date(); // same clock as reserve/complete (app time, not server $$NOW)
     const current = await Car.findById(carId).select('status currentRun').session(session);
@@ -91,6 +107,7 @@ export async function startTrip({ carId }) {
     assertTransition('start', current.status);
     const driverId = current.currentRun?.driver;
     if (!driverId) throw new ConflictError('Car is Reserved but has no active run');
+    assertOwnRun(actor, driverId);
 
     const driver = await Driver.findById(driverId).session(session);
     if (!driver) throw new NotFoundError('Driver', driverId);
@@ -119,7 +136,7 @@ export async function startTrip({ carId }) {
   });
 }
 
-export async function completeTrip({ carId, mileage, fuelLevel, location }) {
+export async function completeTrip({ carId, mileage, fuelLevel, location, actor = null }) {
   return withTransaction(async (session) => {
     const current = await Car.findById(carId).select('-history').session(session);
     if (!current) throw new NotFoundError('Car', carId);
@@ -127,6 +144,7 @@ export async function completeTrip({ carId, mileage, fuelLevel, location }) {
 
     const run = current.currentRun;
     if (!run?.driver) throw new ConflictError('Car is In Use but has no active run');
+    assertOwnRun(actor, run.driver);
     if (mileage < run.startMileage) {
       throw new BadRequestError(`mileage ${mileage} is below the trip start mileage ${run.startMileage}`);
     }
@@ -165,7 +183,7 @@ export async function completeTrip({ carId, mileage, fuelLevel, location }) {
     if (location) $set.location = location;
 
     const car = await Car.findOneAndUpdate(
-      { _id: carId, status: CAR_STATUS.IN_USE, mileage: { $lte: mileage } },
+      { _id: carId, status: CAR_STATUS.IN_USE, 'currentRun.driver': run.driver, mileage: { $lte: mileage } },
       { $set, $push: { history: trip }, $unset: { currentRun: '' } },
       { session, new: true, runValidators: true },
     ).select('-history');

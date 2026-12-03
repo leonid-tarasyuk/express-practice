@@ -1,6 +1,7 @@
 import config from './config/env.js';
 import { connectDB, disconnectDB, assertReplicaSet } from './config/db.js';
 import { createApp } from './app.js';
+import { ensureAdmin } from './services/auth.service.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
@@ -18,6 +19,17 @@ try {
   console.error(err.message);
   await disconnectDB().catch(() => {});
   process.exit(1);
+}
+
+if (config.admin) {
+  try {
+    const result = await ensureAdmin(config.admin);
+    console.log(`Admin user ${config.admin.email}: ${result}`);
+  } catch (err) {
+    console.error(`Could not create the admin user: ${err.message}`);
+    await disconnectDB().catch(() => {});
+    process.exit(1);
+  }
 }
 
 const server = createApp().listen(config.port, () => {

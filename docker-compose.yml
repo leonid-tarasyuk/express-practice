@@ -35,6 +35,13 @@ services:
       RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-60000}
       RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-100}
       LOG_LEVEL: ${LOG_LEVEL:-combined}
+      # DEV ONLY: this fallback secret is public in the repository. Set JWT_SECRET (in .env or the
+      # shell) to your own random value of 32+ characters for any shared or deployed environment.
+      JWT_SECRET: ${JWT_SECRET:-dev-only-insecure-jwt-secret-change-me-0123456789}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1h}
+      # Optional first admin (both or neither); empty means not set.
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
     ports:
       - "${PORT:-3000}:3000"
     depends_on:

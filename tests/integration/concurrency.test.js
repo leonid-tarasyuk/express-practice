@@ -1,9 +1,10 @@
-import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../../src/app.js';
 import { Car } from '../../src/models/car.model.js';
 import { Driver } from '../../src/models/driver.model.js';
 import { startDb, stopDb, clearDb } from '../setup/db.js';
+import { authHeader } from '../helpers/auth.js';
 
 const app = createApp();
 const URL = '/api/v1/trips';
@@ -29,7 +30,7 @@ const makeDriver = () =>
   });
 
 const reserve = (carId, driverId) =>
-  request(app).post(`${URL}/reservations`).send({ carId: String(carId), driverId: String(driverId) });
+  request(app).post(`${URL}/reservations`).set(admin).send({ carId: String(carId), driverId: String(driverId) });
 
 const countBy = (responses) =>
   responses.reduce((acc, r) => ({ ...acc, [r.status]: (acc[r.status] ?? 0) + 1 }), {});
@@ -38,6 +39,11 @@ beforeAll(async () => {
   await startDb();
   await Car.init();
   await Driver.init();
+});
+// Every request runs as an admin (the auth rules themselves are tested in auth.test.js).
+let admin;
+beforeEach(async () => {
+  admin = await authHeader('admin');
 });
 afterEach(clearDb);
 afterAll(stopDb);

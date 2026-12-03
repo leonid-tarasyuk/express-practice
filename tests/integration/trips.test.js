@@ -1,10 +1,11 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
 import mongoose from 'mongoose';
 import { createApp } from '../../src/app.js';
 import { Car } from '../../src/models/car.model.js';
 import { Driver } from '../../src/models/driver.model.js';
 import { startDb, stopDb, clearDb } from '../setup/db.js';
+import { authHeader } from '../helpers/auth.js';
 
 const app = createApp();
 const URL = '/api/v1/trips';
@@ -34,12 +35,17 @@ const makeDriver = (over = {}) =>
   });
 
 const reserve = (carId, driverId) =>
-  request(app).post(`${URL}/reservations`).send({ carId: String(carId), driverId: String(driverId) });
+  request(app).post(`${URL}/reservations`).set(admin).send({ carId: String(carId), driverId: String(driverId) });
 
 beforeAll(async () => {
   await startDb();
   await Car.init();
   await Driver.init();
+});
+// Every request runs as an admin (the auth rules themselves are tested in auth.test.js).
+let admin;
+beforeEach(async () => {
+  admin = await authHeader('admin');
 });
 afterEach(clearDb);
 afterAll(stopDb);
@@ -84,13 +90,13 @@ describe('POST /trips/reservations', () => {
   it('malformed ids / extra keys -> 400', async () => {
     const car = await makeCar();
     const driver = await makeDriver();
-    let res = await request(app).post(`${URL}/reservations`).send({ carId: 'nope', driverId: String(driver._id) });
+    let res = await request(app).post(`${URL}/reservations`).set(admin).send({ carId: 'nope', driverId: String(driver._id) });
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('VALIDATION_ERROR');
-    res = await request(app).post(`${URL}/reservations`).send({ carId: String(car._id), driverId: '123' });
+    res = await request(app).post(`${URL}/reservations`).set(admin).send({ carId: String(car._id), driverId: '123' });
     expect(res.status).toBe(400);
     res = await request(app)
-      .post(`${URL}/reservations`)
+      .post(`${URL}/reservations`).set(admin)
       .send({ carId: String(car._id), driverId: String(driver._id), status: 'In Use' });
     expect(res.status).toBe(400);
   });
@@ -151,7 +157,7 @@ describe('DELETE /trips/reservations/:carId', () => {
     const driver = await makeDriver();
     expect((await reserve(car._id, driver._id)).status).toBe(201);
 
-    const res = await request(app).delete(`${URL}/reservations/${car._id}`);
+    const res = await request(app).delete(`${URL}/reservations/${car._id}`).set(admin);
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('Free');
     expect(res.body.currentRun).toBeNull();
@@ -167,13 +173,13 @@ describe('DELETE /trips/reservations/:carId', () => {
     const car = await makeCar();
     const driver = await makeDriver();
     await reserve(car._id, driver._id);
-    await request(app).delete(`${URL}/reservations/${car._id}`);
+    await request(app).delete(`${URL}/reservations/${car._id}`).set(admin);
     expect((await reserve(car._id, driver._id)).status).toBe(201);
   });
 
   it('cancel on a Free car -> 409', async () => {
     const car = await makeCar();
-    const res = await request(app).delete(`${URL}/reservations/${car._id}`);
+    const res = await request(app).delete(`${URL}/reservations/${car._id}`).set(admin);
     expect(res.status).toBe(409);
     expect(res.body.error.message).toBe('Cannot cancel trip: car is "Free", expected "Reserved"');
   });
@@ -182,8 +188,8 @@ describe('DELETE /trips/reservations/:carId', () => {
     const car = await makeCar();
     const driver = await makeDriver();
     await reserve(car._id, driver._id);
-    await request(app).post(`${URL}/${car._id}/start`);
-    const res = await request(app).delete(`${URL}/reservations/${car._id}`);
+    await request(app).post(`${URL}/${car._id}/start`).set(admin);
+    const res = await request(app).delete(`${URL}/reservations/${car._id}`).set(admin);
     expect(res.status).toBe(409);
     expect((await Car.findById(car._id)).status).toBe('In Use');
     expect(String((await Driver.findById(driver._id)).activeCar)).toBe(String(car._id));
@@ -193,14 +199,14 @@ describe('DELETE /trips/reservations/:carId', () => {
     // Only reachable through a raw write: the save hook forbids Reserved without currentRun.
     const car = await makeCar();
     await Car.collection.updateOne({ _id: car._id }, { $set: { status: 'Reserved', currentRun: null } });
-    const res = await request(app).delete(`${URL}/reservations/${car._id}`);
+    const res = await request(app).delete(`${URL}/reservations/${car._id}`).set(admin);
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('Free');
   });
 
   it('cancel unknown car -> 404; malformed id -> 400', async () => {
-    expect((await request(app).delete(`${URL}/reservations/${new mongoose.Types.ObjectId()}`)).status).toBe(404);
-    expect((await request(app).delete(`${URL}/reservations/xyz`)).status).toBe(400);
+    expect((await request(app).delete(`${URL}/reservations/${new mongoose.Types.ObjectId()}`).set(admin)).status).toBe(404);
+    expect((await request(app).delete(`${URL}/reservations/xyz`).set(admin)).status).toBe(400);
   });
 });
 
@@ -211,7 +217,7 @@ describe('POST /trips/:carId/start', () => {
     const reserved = await reserve(car._id, driver._id);
     const before = Date.now();
 
-    const res = await request(app).post(`${URL}/${car._id}/start`);
+    const res = await request(app).post(`${URL}/${car._id}/start`).set(admin);
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('In Use');
     expect(res.body.history).toBeUndefined();
@@ -226,7 +232,7 @@ describe('POST /trips/:carId/start', () => {
 
   it('start on a Free car -> 409', async () => {
     const car = await makeCar();
-    const res = await request(app).post(`${URL}/${car._id}/start`);
+    const res = await request(app).post(`${URL}/${car._id}/start`).set(admin);
     expect(res.status).toBe(409);
     expect(res.body.error.message).toBe('Cannot start trip: car is "Free", expected "Reserved"');
   });
@@ -235,8 +241,8 @@ describe('POST /trips/:carId/start', () => {
     const car = await makeCar();
     const driver = await makeDriver();
     await reserve(car._id, driver._id);
-    expect((await request(app).post(`${URL}/${car._id}/start`)).status).toBe(200);
-    const res = await request(app).post(`${URL}/${car._id}/start`);
+    expect((await request(app).post(`${URL}/${car._id}/start`).set(admin)).status).toBe(200);
+    const res = await request(app).post(`${URL}/${car._id}/start`).set(admin);
     expect(res.status).toBe(409);
     expect(res.body.error.message).toBe('Cannot start trip: car is "In Use", expected "Reserved"');
   });
@@ -250,7 +256,7 @@ describe('POST /trips/:carId/start', () => {
     expect((await reserve(car._id, driver._id)).status).toBe(201);
     await Driver.updateOne({ _id: driver._id }, { $set: change });
 
-    const res = await request(app).post(`${URL}/${car._id}/start`);
+    const res = await request(app).post(`${URL}/${car._id}/start`).set(admin);
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe('CONFLICT');
     expect(res.body.error.message).toBe(message);
@@ -261,16 +267,16 @@ describe('POST /trips/:carId/start', () => {
   });
 
   it('start unknown car -> 404; malformed id -> 400', async () => {
-    expect((await request(app).post(`${URL}/${new mongoose.Types.ObjectId()}/start`)).status).toBe(404);
-    expect((await request(app).post(`${URL}/bad/start`)).status).toBe(400);
+    expect((await request(app).post(`${URL}/${new mongoose.Types.ObjectId()}/start`).set(admin)).status).toBe(404);
+    expect((await request(app).post(`${URL}/bad/start`).set(admin)).status).toBe(400);
   });
 });
 
-const complete = (carId, body) => request(app).post(`${URL}/${carId}/complete`).send(body);
+const complete = (carId, body) => request(app).post(`${URL}/${carId}/complete`).set(admin).send(body);
 
 async function runTrip(car, driver, { mileage, fuelLevel = 50, ...rest } = {}) {
   expect((await reserve(car._id, driver._id)).status).toBe(201);
-  expect((await request(app).post(`${URL}/${car._id}/start`)).status).toBe(200);
+  expect((await request(app).post(`${URL}/${car._id}/start`).set(admin)).status).toBe(200);
   return complete(car._id, { mileage, fuelLevel, ...rest });
 }
 
@@ -342,8 +348,8 @@ describe('POST /trips/:carId/complete', () => {
     const car = await makeCar({ mileage: 5000 });
     const driver = await makeDriver();
     await reserve(car._id, driver._id);
-    await request(app).post(`${URL}/${car._id}/start`);
-    expect((await request(app).patch(`/api/v1/cars/${car._id}`).send({ mileage: 6000 })).status).toBe(200);
+    await request(app).post(`${URL}/${car._id}/start`).set(admin);
+    expect((await request(app).patch(`/api/v1/cars/${car._id}`).set(admin).send({ mileage: 6000 })).status).toBe(200);
 
     const res = await complete(car._id, { mileage: 5500, fuelLevel: 10 });
     expect(res.status).toBe(400);
@@ -363,7 +369,7 @@ describe('POST /trips/:carId/complete', () => {
     const car = await makeCar();
     const driver = await makeDriver();
     expect((await reserve(car._id, driver._id)).status).toBe(201);
-    expect((await request(app).post(`${URL}/${car._id}/start`)).status).toBe(200);
+    expect((await request(app).post(`${URL}/${car._id}/start`).set(admin)).status).toBe(200);
 
     const over = await complete(car._id, { mileage: 20000, fuelLevel: 120 });
     expect(over.status).toBe(400);
@@ -389,7 +395,7 @@ describe('POST /trips/:carId/complete', () => {
     const car = await makeCar();
     const driver = await makeDriver();
     await reserve(car._id, driver._id);
-    await request(app).post(`${URL}/${car._id}/start`);
+    await request(app).post(`${URL}/${car._id}/start`).set(admin);
     const elsewhere = new mongoose.Types.ObjectId();
     await Driver.collection.updateOne({ _id: driver._id }, { $set: { activeCar: elsewhere } });
 
@@ -410,7 +416,7 @@ describe('POST /trips/:carId/complete', () => {
     const car = await makeCar();
     const driver = await makeDriver();
     await reserve(car._id, driver._id);
-    await request(app).post(`${URL}/${car._id}/start`);
+    await request(app).post(`${URL}/${car._id}/start`).set(admin);
     const rs = await Promise.all([
       complete(car._id, { mileage: 13000, fuelLevel: 10 }),
       complete(car._id, { mileage: 13000, fuelLevel: 10 }),
@@ -432,7 +438,7 @@ describe('trip queries', () => {
     await runTrip(b, driver, { mileage: 260, fuelLevel: 30 });
     await runTrip(await makeCar(), other, { mileage: 20000 });
 
-    const res = await request(app).get(`${URL}?driverId=${driver._id}`);
+    const res = await request(app).get(`${URL}?driverId=${driver._id}`).set(admin);
     expect(res.status).toBe(200);
     expect(res.body.total).toBe(2);
     expect(res.body.page).toBe(1);
@@ -462,7 +468,7 @@ describe('trip queries', () => {
     await runTrip(car, driver, { mileage: 13000 });
     await runTrip(car, driver, { mileage: 14000 });
     await runTrip(await makeCar(), driver, { mileage: 20000 });
-    const res = await request(app).get(`${URL}?carId=${car._id}&limit=1&page=2`);
+    const res = await request(app).get(`${URL}?carId=${car._id}&limit=1&page=2`).set(admin);
     expect(res.status).toBe(200);
     expect(res.body.total).toBe(2);
     expect(res.body.items).toHaveLength(1);
@@ -471,41 +477,41 @@ describe('trip queries', () => {
   it('GET /trips?from=<future date> -> empty items; invalid date -> 400', async () => {
     const car = await makeCar();
     await runTrip(car, await makeDriver(), { mileage: 13000 });
-    const res = await request(app).get(`${URL}?from=2999-01-01T00:00:00Z`);
+    const res = await request(app).get(`${URL}?from=2999-01-01T00:00:00Z`).set(admin);
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ items: [], total: 0 });
-    expect((await request(app).get(`${URL}?from=nope`)).status).toBe(400);
-    expect((await request(app).get(`${URL}?to=2999-01-01T00:00:00Z`)).body.total).toBe(1);
-    expect((await request(app).get(`${URL}?driverId=bad`)).status).toBe(400);
+    expect((await request(app).get(`${URL}?from=nope`).set(admin)).status).toBe(400);
+    expect((await request(app).get(`${URL}?to=2999-01-01T00:00:00Z`).set(admin)).body.total).toBe(1);
+    expect((await request(app).get(`${URL}?driverId=bad`).set(admin)).status).toBe(400);
   });
 
   it('from > to -> 400 on /trips and /drivers/:id/trips; empty from is ignored', async () => {
     const driver = await makeDriver();
     const range = 'from=2026-02-01&to=2026-01-01';
     for (const url of [`${URL}?${range}`, `/api/v1/drivers/${driver._id}/trips?${range}`]) {
-      const res = await request(app).get(url);
+      const res = await request(app).get(url).set(admin);
       expect(res.status, url).toBe(400);
       expect(res.body.error.details).toEqual([{ path: 'query.from', message: 'from must not be after to' }]);
     }
-    expect((await request(app).get(`${URL}?from=2026-01-01&to=2026-01-01`)).status).toBe(200);
-    expect((await request(app).get(`${URL}?from=`)).status).toBe(200);
+    expect((await request(app).get(`${URL}?from=2026-01-01&to=2026-01-01`).set(admin)).status).toBe(200);
+    expect((await request(app).get(`${URL}?from=`).set(admin)).status).toBe(200);
   });
 
   it('GET /drivers/:id/trips lists only that driver; unknown driver -> 404', async () => {
     const driver = await makeDriver();
     await runTrip(await makeCar(), driver, { mileage: 13000 });
     await runTrip(await makeCar(), await makeDriver(), { mileage: 13000 });
-    const res = await request(app).get(`/api/v1/drivers/${driver._id}/trips`);
+    const res = await request(app).get(`/api/v1/drivers/${driver._id}/trips`).set(admin);
     expect(res.status).toBe(200);
     expect(res.body.total).toBe(1);
-    expect((await request(app).get(`/api/v1/drivers/${new mongoose.Types.ObjectId()}/trips`)).status).toBe(404);
+    expect((await request(app).get(`/api/v1/drivers/${new mongoose.Types.ObjectId()}/trips`).set(admin)).status).toBe(404);
   });
 
   it('GET /drivers/:id/stats after two trips sums distance and duration', async () => {
     const driver = await makeDriver();
     await runTrip(await makeCar({ mileage: 100 }), driver, { mileage: 150 });
     await runTrip(await makeCar({ mileage: 500 }), driver, { mileage: 570 });
-    const res = await request(app).get(`/api/v1/drivers/${driver._id}/stats`);
+    const res = await request(app).get(`/api/v1/drivers/${driver._id}/stats`).set(admin);
     expect(res.status).toBe(200);
     expect(res.body.tripsCount).toBe(2);
     expect(res.body.totalDistance).toBe(120);
@@ -530,16 +536,16 @@ describe('trip queries', () => {
         trip('2026-01-02T10:00:00Z', '2026-01-02T10:30:24Z'),
       ],
     });
-    const res = await request(app).get(`/api/v1/drivers/${driver._id}/stats`);
+    const res = await request(app).get(`/api/v1/drivers/${driver._id}/stats`).set(admin);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ tripsCount: 2, totalDistance: 20, totalDurationMinutes: 51 });
   });
 
   it('stats for a driver with no trips -> zeros; unknown driver -> 404', async () => {
     const driver = await makeDriver();
-    const res = await request(app).get(`/api/v1/drivers/${driver._id}/stats`);
+    const res = await request(app).get(`/api/v1/drivers/${driver._id}/stats`).set(admin);
     expect(res.body).toEqual({ tripsCount: 0, totalDistance: 0, totalDurationMinutes: 0 });
-    expect((await request(app).get(`/api/v1/drivers/${new mongoose.Types.ObjectId()}/stats`)).status).toBe(404);
+    expect((await request(app).get(`/api/v1/drivers/${new mongoose.Types.ObjectId()}/stats`).set(admin)).status).toBe(404);
   });
 });
 
@@ -556,16 +562,16 @@ describe('DELETE /trips/:carId/history/:tripId', () => {
     const keptId = before.history[1]._id;
     expect((await Driver.findById(driver._id)).tripsCount).toBe(1);
 
-    const res = await request(app).delete(`${URL}/${car._id}/history/${tripId}`);
+    const res = await request(app).delete(`${URL}/${car._id}/history/${tripId}`).set(admin);
     expect(res.status).toBe(204);
     const after = await Car.findById(car._id);
     expect(after.history.map((t) => String(t._id))).toEqual([String(keptId)]);
     expect((await Driver.findById(driver._id)).tripsCount).toBe(0);
     expect((await Driver.findById(other._id)).tripsCount).toBe(1);
 
-    expect((await request(app).delete(`${URL}/${car._id}/history/${tripId}`)).status).toBe(404);
-    expect((await request(app).delete(`${URL}/${car._id}/history/xyz`)).status).toBe(400);
-    expect((await request(app).delete(`${URL}/bad/history/${tripId}`)).status).toBe(400);
+    expect((await request(app).delete(`${URL}/${car._id}/history/${tripId}`).set(admin)).status).toBe(404);
+    expect((await request(app).delete(`${URL}/${car._id}/history/xyz`).set(admin)).status).toBe(400);
+    expect((await request(app).delete(`${URL}/bad/history/${tripId}`).set(admin)).status).toBe(400);
   });
 
   it('never takes tripsCount below 0', async () => {
@@ -584,7 +590,7 @@ describe('DELETE /trips/:carId/history/:tripId', () => {
       ],
     });
     expect(driver.tripsCount).toBe(0);
-    const res = await request(app).delete(`${URL}/${car._id}/history/${car.history[0]._id}`);
+    const res = await request(app).delete(`${URL}/${car._id}/history/${car.history[0]._id}`).set(admin);
     expect(res.status).toBe(204);
     expect((await Driver.findById(driver._id)).tripsCount).toBe(0);
   });
@@ -595,7 +601,7 @@ describe('DELETE /trips/:carId/history/:tripId', () => {
     expect((await runTrip(car, driver, { mileage: 13000 })).status).toBe(200);
     await Driver.deleteOne({ _id: driver._id });
     const tripId = (await Car.findById(car._id)).history[0]._id;
-    expect((await request(app).delete(`${URL}/${car._id}/history/${tripId}`)).status).toBe(204);
+    expect((await request(app).delete(`${URL}/${car._id}/history/${tripId}`).set(admin)).status).toBe(204);
     expect((await Car.findById(car._id)).history).toHaveLength(0);
   });
 });

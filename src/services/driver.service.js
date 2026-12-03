@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { Driver } from '../models/driver.model.js';
+import { User } from '../models/user.model.js';
 import { NotFoundError, ConflictError } from '../utils/errors.js';
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -53,7 +54,11 @@ export async function replaceDriver(id, data) {
 // Conditional delete; on a miss, re-read to pick 404 (gone, e.g. deleted concurrently) vs 409.
 export async function deleteDriver(id) {
   const res = await Driver.deleteOne({ _id: id, activeCar: null });
-  if (res.deletedCount === 1) return;
+  if (res.deletedCount === 1) {
+    // A user linked to the deleted driver can no longer act as it.
+    await User.updateMany({ driver: id }, { $set: { driver: null } });
+    return;
+  }
   const driver = await Driver.findById(id).select('activeCar');
   if (!driver) throw new NotFoundError('Driver', id);
   if (driver.activeCar) throw new ConflictError('Driver has an active reservation or trip');

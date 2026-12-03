@@ -7,9 +7,36 @@ const baseEnv = {
   CORS_ORIGINS: 'http://a.test',
   RATE_LIMIT_WINDOW_MS: '60000',
   RATE_LIMIT_MAX: '100',
+  JWT_SECRET: 'a'.repeat(32),
 };
 
 describe('env schema', () => {
+  it('requires JWT_SECRET of at least 32 characters', () => {
+    const { JWT_SECRET, ...rest } = baseEnv;
+    expect(envSchema.safeParse(rest).success).toBe(false);
+    const short = envSchema.safeParse({ ...baseEnv, JWT_SECRET: 'a'.repeat(31) });
+    expect(short.success).toBe(false);
+    expect(short.error.issues[0].path).toEqual(['JWT_SECRET']);
+  });
+
+  it('defaults JWT_EXPIRES_IN to 1h and validates its format', () => {
+    expect(envSchema.parse(baseEnv).JWT_EXPIRES_IN).toBe('1h');
+    expect(envSchema.parse({ ...baseEnv, JWT_EXPIRES_IN: '15m' }).JWT_EXPIRES_IN).toBe('15m');
+    // Plain digits mean seconds (jsonwebtoken would read a numeric string as milliseconds).
+    expect(envSchema.parse({ ...baseEnv, JWT_EXPIRES_IN: '3600' }).JWT_EXPIRES_IN).toBe(3600);
+    expect(envSchema.safeParse({ ...baseEnv, JWT_EXPIRES_IN: 'soon' }).success).toBe(false);
+  });
+
+  it('ADMIN_EMAIL and ADMIN_PASSWORD go together; the password follows the register rules', () => {
+    expect(envSchema.safeParse({ ...baseEnv, ADMIN_EMAIL: 'a@b.co' }).success).toBe(false);
+    expect(envSchema.safeParse({ ...baseEnv, ADMIN_PASSWORD: 'admin1234' }).success).toBe(false);
+    expect(envSchema.safeParse({ ...baseEnv, ADMIN_EMAIL: 'a@b.co', ADMIN_PASSWORD: 'short' }).success).toBe(false);
+    const ok = envSchema.parse({ ...baseEnv, ADMIN_EMAIL: 'A@B.co', ADMIN_PASSWORD: 'admin1234' });
+    expect(ok.ADMIN_EMAIL).toBe('a@b.co');
+    // Empty values (e.g. `ADMIN_EMAIL=` in .env) count as not set.
+    expect(envSchema.safeParse({ ...baseEnv, ADMIN_EMAIL: '', ADMIN_PASSWORD: '' }).success).toBe(true);
+  });
+
   it('defaults LOG_LEVEL to dev', () => {
     expect(envSchema.parse(baseEnv).LOG_LEVEL).toBe('dev');
   });
