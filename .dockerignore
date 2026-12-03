@@ -1,8 +1,16 @@
+# The Dockerfile copies only package.json, package-lock.json and src/;
+# everything else stays out of the build context.
 node_modules
 .git
+.gitignore
+.gitattributes
 .env*
-!.env.example
 tests
 coverage
-docs/superpowers
+docs
 .superpowers
+*.md
+vitest.config.js
+Dockerfile
+docker-compose.yml
+.dockerignore
