@@ -265,6 +265,37 @@ describe('cars API', () => {
     expect(off.body.history).toBeUndefined();
   });
 
+  it('GET includeHistory keeps the driver id (and snapshot) when the driver was deleted', async () => {
+    const kept = await makeDriver();
+    const gone = await makeDriver();
+    const entry = (driver) => ({
+      driver: driver._id,
+      driverSnapshot: { firstName: 'Old', lastName: 'Name', licenseNumber: driver.licenseNumber },
+      startedAt: new Date('2026-01-01T10:00:00Z'),
+      endedAt: new Date('2026-01-01T11:00:00Z'),
+      startMileage: 100,
+      endMileage: 112,
+      startFuelLevel: 90,
+      endFuelLevel: 80,
+    });
+    const car = await seed({ history: [entry(kept), entry(gone)] });
+    await Driver.deleteOne({ _id: gone._id });
+
+    const res = await request(app).get(`${URL}/${car.id}?includeHistory=true`);
+    expect(res.status).toBe(200);
+    expect(res.body.history).toHaveLength(2);
+    expect(res.body.history[0].driver).toMatchObject({ _id: String(kept._id), firstName: 'John', lastName: 'Smith' });
+    expect(res.body.history[1].driver).toBe(String(gone._id));
+    expect(res.body.history[1].driverSnapshot).toEqual({
+      firstName: 'Old',
+      lastName: 'Name',
+      licenseNumber: gone.licenseNumber,
+    });
+    expect(res.body.history[1]._id).toBe(String(car.history[1]._id));
+    expect(res.body.id).toBe(car.id);
+    expect(res.body.__v).toBeUndefined();
+  });
+
   it('trip hook rejects endedAt before startedAt', async () => {
     const driver = await makeDriver();
     await expect(

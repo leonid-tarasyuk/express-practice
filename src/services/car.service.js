@@ -1,4 +1,5 @@
 import { Car } from '../models/car.model.js';
+import { Driver } from '../models/driver.model.js';
 import { assertManualStatusChange } from '../domain/carStatus.js';
 import { NotFoundError, ConflictError, BadRequestError } from '../utils/errors.js';
 
@@ -50,15 +51,23 @@ export async function listCars(q) {
 }
 
 export async function getCar(id, { includeHistory = false } = {}) {
-  let query = Car.findById(id);
-  if (includeHistory) {
-    query = query.populate('history.driver', DRIVER_FIELDS).populate('currentRun.driver', DRIVER_FIELDS);
-  } else {
-    query = query.select('-history');
+  if (!includeHistory) {
+    const car = await Car.findById(id).select('-history');
+    if (!car) throw new NotFoundError('Car', id);
+    return car;
   }
-  const car = await query;
+
+  const car = await Car.findById(id).populate('currentRun.driver', DRIVER_FIELDS);
   if (!car) throw new NotFoundError('Car', id);
-  return car;
+
+  // History drivers are joined by hand rather than with populate(): populate turns the reference of
+  // a deleted driver into null, while here it keeps the id (driverSnapshot still has the name).
+  const json = car.toJSON();
+  const ids = [...new Set(json.history.map((t) => String(t.driver)))];
+  const drivers = await Driver.find({ _id: { $in: ids } }).select(DRIVER_FIELDS);
+  const byId = new Map(drivers.map((d) => [String(d._id), d.toJSON()]));
+  json.history = json.history.map((t) => ({ ...t, driver: byId.get(String(t.driver)) ?? t.driver }));
+  return json;
 }
 
 export async function createCar(data) {
