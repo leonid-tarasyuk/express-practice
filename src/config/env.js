@@ -1,16 +1,19 @@
 import { z } from 'zod';
 
-const schema = z.object({
+export const MORGAN_FORMATS = ['combined', 'common', 'dev', 'short', 'tiny'];
+
+export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   MONGO_URI: z.string().min(1, 'MONGO_URI is required'),
   CORS_ORIGINS: z.string().min(1, 'CORS_ORIGINS is required'),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive(),
   RATE_LIMIT_MAX: z.coerce.number().int().positive(),
-  LOG_LEVEL: z.string().default('dev'),
+  // morgan predefined format name
+  LOG_LEVEL: z.enum(MORGAN_FORMATS).default('dev'),
 });
 
-const parsed = schema.safeParse(process.env);
+const parsed = envSchema.safeParse(process.env);
 if (!parsed.success) {
   const lines = parsed.error.issues.map((i) => `  - ${i.path.join('.')}: ${i.message}`);
   console.error(`Invalid environment configuration:\n${lines.join('\n')}`);

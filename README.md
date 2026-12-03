@@ -39,7 +39,7 @@ flowchart TD
 
 ```
 src/
-  server.js            entry point: connect to MongoDB, listen, graceful shutdown
+  server.js            entry point: connect to MongoDB, check it is a replica set, listen, graceful shutdown
   app.js               builds the Express app and wires the middleware
   config/              env.js (validated env vars), db.js (Mongoose connection)
   routes/              one router per resource: drivers, cars, trips
@@ -266,7 +266,7 @@ Read and validated at start-up in `src/config/env.js`. The app exits with a clea
 | `CORS_ORIGINS` | yes | none | comma-separated list of allowed origins |
 | `RATE_LIMIT_WINDOW_MS` | yes | none | rate-limit window in milliseconds |
 | `RATE_LIMIT_MAX` | yes | none | max requests per IP per window |
-| `LOG_LEVEL` | no | `dev` | morgan log format (`dev`, `combined`, ...) |
+| `LOG_LEVEL` | no | `dev` | morgan log format, one of `combined`, `common`, `dev`, `short`, `tiny` (anything else fails start-up) |
 
 With Docker Compose you need no `.env`: compose supplies defaults (`CORS_ORIGINS=http://localhost:3000`, `RATE_LIMIT_WINDOW_MS=60000`, `RATE_LIMIT_MAX=100`, `LOG_LEVEL=combined`) and always sets `MONGO_URI` to `mongodb://mongo:27017/car-sharing?replicaSet=rs0`. If a `.env` file exists, compose honours it. Inside the container `PORT` is fixed to 3000; the `PORT` variable only changes the **host** port (`${PORT:-3000}:3000`).
 
@@ -312,6 +312,8 @@ npm run dev      # node --watch, loads .env
 # or
 npm start        # plain node, needs the variables in the environment
 ```
+
+On start-up the server checks the connection: if MongoDB cannot be reached it logs `Could not connect to MongoDB (check MONGO_URI): ...` and exits with code 1. If the server is a standalone `mongod` (no replica set, so no transactions) it logs `MongoDB must be a replica set (transactions). Add ?replicaSet=rs0 to MONGO_URI ...` and exits with code 1. On `SIGTERM`/`SIGINT` it stops accepting connections, closes the MongoDB connection and exits; a repeated signal is ignored, and after 10 seconds the shutdown is forced.
 
 ## Tests
 

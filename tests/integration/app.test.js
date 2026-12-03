@@ -3,6 +3,7 @@ import request from 'supertest';
 import mongoose from 'mongoose';
 import { createApp } from '../../src/app.js';
 import { startDb, stopDb } from '../setup/db.js';
+import { assertReplicaSet } from '../../src/config/db.js';
 import driverRoutes from '../../src/routes/driver.routes.js';
 import carRoutes from '../../src/routes/car.routes.js';
 import tripRoutes from '../../src/routes/trip.routes.js';
@@ -58,6 +59,10 @@ describe('test db helper', () => {
 
   it('connects mongoose to the in-memory replica set', () => {
     expect(mongoose.connection.readyState).toBe(1);
+  });
+
+  it('assertReplicaSet passes against the replica set', async () => {
+    expect(typeof (await assertReplicaSet())).toBe('string');
   });
 });
 
