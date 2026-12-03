@@ -79,29 +79,44 @@ export async function cancelReservation({ carId }) {
   });
 }
 
-// Single-document pipeline update: atomic on its own, so no transaction is needed.
-// The pipeline copies mileage/fuelLevel from the same document in the same write,
-// and leaves currentRun.driver/reservedAt untouched.
+// Re-checks the reserving driver (blocked / license expired since the reservation), then moves
+// the car with one conditional pipeline update. The pipeline copies mileage/fuelLevel from the
+// same document in the same write and leaves currentRun.driver/reservedAt untouched.
+// The transaction gives the driver read and the car write one consistent snapshot.
 export async function startTrip({ carId }) {
-  const now = new Date(); // same clock as reserve/complete (app time, not server $$NOW)
-  const car = await Car.findOneAndUpdate(
-    { _id: carId, status: CAR_STATUS.RESERVED },
-    [
-      {
-        $set: {
-          status: CAR_STATUS.IN_USE,
-          'currentRun.startedAt': { $literal: now },
-          'currentRun.startMileage': '$mileage',
-          'currentRun.startFuelLevel': '$fuelLevel',
+  return withTransaction(async (session) => {
+    const now = new Date(); // same clock as reserve/complete (app time, not server $$NOW)
+    const current = await Car.findById(carId).select('status currentRun').session(session);
+    if (!current) throw new NotFoundError('Car', carId);
+    assertTransition('start', current.status);
+    const driverId = current.currentRun?.driver;
+    if (!driverId) throw new ConflictError('Car is Reserved but has no active run');
+
+    const driver = await Driver.findById(driverId).session(session);
+    if (!driver) throw new NotFoundError('Driver', driverId);
+    // activeCar is not checked: it points to this car.
+    const check = driver.canDrive(now);
+    if (!check.ok) throw new ConflictError(check.reason);
+
+    const car = await Car.findOneAndUpdate(
+      { _id: carId, status: CAR_STATUS.RESERVED, 'currentRun.driver': driverId },
+      [
+        {
+          $set: {
+            status: CAR_STATUS.IN_USE,
+            'currentRun.startedAt': { $literal: now },
+            'currentRun.startMileage': '$mileage',
+            'currentRun.startFuelLevel': '$fuelLevel',
+          },
         },
-      },
-    ],
-    { new: true },
-  )
-    .select('-history')
-    .populate('currentRun.driver', DRIVER_FIELDS);
-  if (!car) await explainMiss(carId, 'start');
-  return car;
+      ],
+      { new: true, session },
+    )
+      .select('-history')
+      .populate('currentRun.driver', DRIVER_FIELDS);
+    if (!car) await explainMiss(carId, 'start', session);
+    return car;
+  });
 }
 
 export async function completeTrip({ carId, mileage, fuelLevel, location }) {
@@ -114,6 +129,10 @@ export async function completeTrip({ carId, mileage, fuelLevel, location }) {
     if (!run?.driver) throw new ConflictError('Car is In Use but has no active run');
     if (mileage < run.startMileage) {
       throw new BadRequestError(`mileage ${mileage} is below the trip start mileage ${run.startMileage}`);
+    }
+    // The car mileage may have been raised by PATCH/PUT during the trip; it never decreases.
+    if (mileage < current.mileage) {
+      throw new BadRequestError(`mileage ${mileage} is below the car's current mileage ${current.mileage}`);
     }
     const endedAt = new Date();
     // The tripSchema hook does not run for $push via findOneAndUpdate, so enforce it here.
@@ -146,7 +165,7 @@ export async function completeTrip({ carId, mileage, fuelLevel, location }) {
     if (location) $set.location = location;
 
     const car = await Car.findOneAndUpdate(
-      { _id: carId, status: CAR_STATUS.IN_USE },
+      { _id: carId, status: CAR_STATUS.IN_USE, mileage: { $lte: mileage } },
       { $set, $push: { history: trip }, $unset: { currentRun: '' } },
       { session, new: true, runValidators: true },
     ).select('-history');

@@ -165,4 +165,9 @@ describe('Driver.canBook', () => {
   it('rejects expired license', () => expect(mk({ licenseExpiresAt: '2000-01-01' }).canBook().ok).toBe(false));
   it('rejects driver with activeCar', () =>
     expect(mk({ activeCar: new mongoose.Types.ObjectId() }).canBook().ok).toBe(false));
+  it('canDrive ignores activeCar but checks blocked and license', () => {
+    expect(mk({ activeCar: new mongoose.Types.ObjectId() }).canDrive()).toEqual({ ok: true });
+    expect(mk({ isBlocked: true }).canDrive()).toEqual({ ok: false, reason: 'Driver is blocked' });
+    expect(mk({ licenseExpiresAt: '2000-01-01' }).canDrive()).toEqual({ ok: false, reason: 'Driver license has expired' });
+  });
 });

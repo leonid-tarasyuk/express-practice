@@ -5,8 +5,8 @@ info:
   description: |
     REST API for a car-sharing service: drivers, cars and trips.
 
-    A trip goes through `Free -> Reserved -> In Use -> Free`. Reservation, cancellation and completion
-    run in MongoDB transactions; starting a trip is a single atomic update.
+    A trip goes through `Free -> Reserved -> In Use -> Free`. Every trip operation runs in a MongoDB
+    transaction with conditional writes.
 
     **Errors** always use one shape: `{ "error": { "status", "code", "message", "details"? } }`.
     Codes: `VALIDATION_ERROR` (400), `INVALID_JSON` (400, malformed request body), `NOT_FOUND` (404),
@@ -552,7 +552,10 @@ paths:
     post:
       tags: [Trips]
       summary: Start a trip
-      description: Moves the car `Reserved -> In Use` and records the start mileage, fuel level and time. 409 if the car is not `Reserved`.
+      description: |
+        Moves the car `Reserved -> In Use` and records the start mileage, fuel level and time. 409 if the car
+        is not `Reserved`, or if the reserving driver has been blocked or their license has expired since the
+        reservation (the car stays `Reserved`).
       operationId: startTrip
       responses:
         '200':
@@ -576,7 +579,7 @@ paths:
       description: |
         Moves the car `In Use -> Free`, stores the trip in the car history, updates mileage, fuel level and
         (optionally) location, and increments the driver's `tripsCount`. 400 if `mileage` is below the trip
-        start mileage. 409 if the car is not `In Use`.
+        start mileage or below the car's current mileage (mileage never decreases). 409 if the car is not `In Use`.
       operationId: completeTrip
       requestBody:
         required: true
@@ -1094,7 +1097,7 @@ components:
       additionalProperties: false
       required: [mileage, fuelLevel]
       properties:
-        mileage: { type: number, minimum: 0, description: End mileage; must not be below the trip start mileage. }
+        mileage: { type: number, minimum: 0, description: End mileage; must not be below the trip start mileage or the car's current mileage. }
         fuelLevel: { type: number, minimum: 0, maximum: 100 }
         location: { $ref: '#/components/schemas/GeoPoint' }
     PaginatedCars:

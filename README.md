@@ -150,13 +150,15 @@ Two clients can try to book the same car at the same moment, so the trip operati
 | `cancel` | car + driver | transaction + conditional writes |
 | `complete` | car + driver | transaction + conditional writes |
 | delete history entry | car + driver | transaction (`$pull` + `tripsCount` decrement) |
-| `start` | car only | one atomic update pipeline, no transaction |
+| `start` | car (driver read only) | transaction: driver re-check + one conditional update pipeline |
 
 **Conditional updates.** Every write states the state it expects in its filter, for example the car update in `reserve` is `findOneAndUpdate({ _id, status: 'Free' }, ...)` and the driver claim is `findOneAndUpdate({ _id, activeCar: null }, ...)`. MongoDB checks the filter and applies the change as one atomic step on that document, so two concurrent reservations cannot both succeed: one matches, the other gets `null` and the service answers 409.
 
 **Transactions.** `reserve`, `cancel` and `complete` change two documents (the car and the driver). One atomic update cannot cover two documents, so they run in a multi-document transaction through `mongoose.connection.transaction(...)`. Either both changes commit or neither does. This helper also retries the whole function when MongoDB reports a `TransientTransactionError` (for example a write conflict between two transactions) and retries an uncertain commit. Other errors, such as our own 404 or 409, abort the transaction and are rethrown unchanged.
 
-**`start` needs no transaction.** It only changes the car. It is a single `findOneAndUpdate` with an aggregation-pipeline update. The pipeline copies the car's current `mileage` and `fuelLevel` into `currentRun` in the same write, so the values it records cannot be stale.
+**`start`.** It writes only the car, but first re-checks the reserving driver: a driver who was blocked, or whose license expired, after reserving cannot start (409, car stays `Reserved`). The driver read and the car write run in one transaction so they see the same snapshot. The car write is a single conditional `findOneAndUpdate({ _id, status: 'Reserved', 'currentRun.driver': driverId }, ...)` with an aggregation-pipeline update. The pipeline copies the car's current `mileage` and `fuelLevel` into `currentRun` in the same write, so the values it records cannot be stale.
+
+**`complete` never lowers mileage.** The end `mileage` must be at least the trip start mileage and at least the car's current mileage (which a `PATCH` may have raised during the trip); otherwise 400. The car update filter also contains `mileage: { $lte: newMileage }`.
 
 **Why a replica set.** MongoDB transactions work only on a replica set (or a sharded cluster), not on a standalone server. That is why `docker-compose.yml` starts `mongod --replSet rs0` and initialises it in the health check, and why the integration tests use `MongoMemoryReplSet`. The integration test `concurrency.test.js` fires parallel requests at the same car and checks that exactly one wins.
 

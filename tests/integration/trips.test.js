@@ -241,6 +241,25 @@ describe('POST /trips/:carId/start', () => {
     expect(res.body.error.message).toBe('Cannot start trip: car is "In Use", expected "Reserved"');
   });
 
+  it.each([
+    ['blocked', { isBlocked: true }, 'Driver is blocked'],
+    ['license expired', { licenseExpiresAt: new Date('2000-01-01') }, 'Driver license has expired'],
+  ])('driver %s after reserve -> 409, car stays Reserved', async (_label, change, message) => {
+    const car = await makeCar();
+    const driver = await makeDriver();
+    expect((await reserve(car._id, driver._id)).status).toBe(201);
+    await Driver.updateOne({ _id: driver._id }, { $set: change });
+
+    const res = await request(app).post(`${URL}/${car._id}/start`);
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('CONFLICT');
+    expect(res.body.error.message).toBe(message);
+    const fresh = await Car.findById(car._id);
+    expect(fresh.status).toBe('Reserved');
+    expect(fresh.currentRun.startedAt).toBeUndefined();
+    expect(String((await Driver.findById(driver._id)).activeCar)).toBe(String(car._id));
+  });
+
   it('start unknown car -> 404; malformed id -> 400', async () => {
     expect((await request(app).post(`${URL}/${new mongoose.Types.ObjectId()}/start`)).status).toBe(404);
     expect((await request(app).post(`${URL}/bad/start`)).status).toBe(400);
@@ -317,6 +336,27 @@ describe('POST /trips/:carId/complete', () => {
     const d = await Driver.findById(driver._id);
     expect(String(d.activeCar)).toBe(String(car._id));
     expect(d.tripsCount).toBe(0);
+  });
+
+  it('mileage below the car mileage raised during the trip -> 400, car still In Use', async () => {
+    const car = await makeCar({ mileage: 5000 });
+    const driver = await makeDriver();
+    await reserve(car._id, driver._id);
+    await request(app).post(`${URL}/${car._id}/start`);
+    expect((await request(app).patch(`/api/v1/cars/${car._id}`).send({ mileage: 6000 })).status).toBe(200);
+
+    const res = await complete(car._id, { mileage: 5500, fuelLevel: 10 });
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('VALIDATION_ERROR');
+    expect(res.body.error.message).toMatch(/current mileage 6000/);
+    const fresh = await Car.findById(car._id);
+    expect(fresh.status).toBe('In Use');
+    expect(fresh.mileage).toBe(6000);
+    expect(fresh.history).toHaveLength(0);
+
+    const ok = await complete(car._id, { mileage: 6000, fuelLevel: 10 });
+    expect(ok.status).toBe(200);
+    expect(ok.body.trip.distance).toBe(1000);
   });
 
   it('fuelLevel 120 -> 400; missing mileage -> 400; unknown key -> 400 (car stays In Use)', async () => {

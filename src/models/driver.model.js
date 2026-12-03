@@ -51,9 +51,17 @@ driverSchema.virtual('fullName').get(function fullName() {
   return `${this.firstName} ${this.lastName}`;
 });
 
-driverSchema.methods.canBook = function canBook(now = new Date()) {
+// Personal eligibility only: not blocked and license valid at `now`.
+driverSchema.methods.canDrive = function canDrive(now = new Date()) {
   if (this.isBlocked) return { ok: false, reason: 'Driver is blocked' };
   if (this.licenseExpiresAt <= now) return { ok: false, reason: 'Driver license has expired' };
+  return { ok: true };
+};
+
+// Eligibility for a new reservation: canDrive and no other active reservation or trip.
+driverSchema.methods.canBook = function canBook(now = new Date()) {
+  const drive = this.canDrive(now);
+  if (!drive.ok) return drive;
   if (this.activeCar) return { ok: false, reason: 'Driver already has an active reservation or trip' };
   return { ok: true };
 };
