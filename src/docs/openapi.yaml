@@ -38,7 +38,8 @@ info:
       linked to (an admin links it with `PATCH /auth/users/{id}`). The driver list, other drivers' data, and
       anything driver-related without a linked driver are 403 `FORBIDDEN`.
 
-    The role and linked driver are read from the token, so a change applies from the user's next login.
+    The role and linked driver are read from the user record on every request (not from the token
+    claims), so a role change, a driver link/unlink or a deleted user takes effect immediately.
 
     **Reservations** expire: one not started within `RESERVATION_TTL_MINUTES` (default 30) can no longer be
     started (409) and is released automatically (the car goes back to `Free`, the driver is freed).
@@ -188,6 +189,7 @@ paths:
         Filterable, sortable, paginated list. `make` and `model` match exactly, ignoring case.
         With `near`, results are ordered by distance (unless `sort` is given); `total` is the number of
         cars within `maxDistance`.
+        For a `driver` user, `currentTrip` is returned only on the car that driver holds and omitted elsewhere.
       operationId: listCars
       parameters:
         - $ref: '#/components/parameters/Page'
@@ -256,7 +258,8 @@ paths:
         page through all of them with `GET /trips?carId=`), and `currentTrip.driver` is populated with driver
         details. A deleted driver's trips keep the names recorded at completion.
         Any authenticated user may read a car; `includeHistory=true` is admin-only (403 for a `driver` user),
-        because the history holds driver names and license numbers.
+        because the history holds driver names and license numbers. For a `driver` user, `currentTrip` is
+        returned only if that driver holds the car.
       operationId: getCar
       parameters:
         - $ref: '#/components/parameters/IncludeHistory'

@@ -148,10 +148,37 @@ describe('POST /auth/login and GET /auth/me', () => {
     expect(res.body.error.code).toBe('UNAUTHORIZED');
   });
 
-  it('/me for a deleted user -> 401', async () => {
-    const header = await authHeader('driver');
+  it('a deleted user -> 401 on every protected route, not just /me', async () => {
+    const header = await authHeader('admin');
     await User.deleteMany({});
     expect((await request(app).get(`${AUTH}/me`).set(header)).status).toBe(401);
+    const res = await request(app).get('/api/v1/cars').set(header);
+    expect(res.status).toBe(401);
+    expect(res.body.error.message).toBe('User no longer exists');
+  });
+
+  it('a token whose subject is not an ObjectId -> 401', async () => {
+    const token = jwt.sign({ role: 'admin' }, process.env.JWT_SECRET, { subject: 'x', algorithm: 'HS256' });
+    expect((await request(app).get('/api/v1/cars').set('Authorization', `Bearer ${token}`)).status).toBe(401);
+  });
+});
+
+describe('role and driver changes apply at once (token claims are not trusted)', () => {
+  it('a demoted admin loses admin rights with the same token', async () => {
+    const header = await authHeader('admin');
+    const id = jwt.decode(header.Authorization.split(' ')[1]).sub;
+    expect((await request(app).get('/api/v1/drivers').set(header)).status).toBe(200);
+    await User.updateOne({ _id: id }, { $set: { role: 'driver' } });
+    expect((await request(app).get('/api/v1/drivers').set(header)).status).toBe(403);
+  });
+
+  it('an unlinked driver user can no longer act as that driver with the same token', async () => {
+    const driver = await makeDriver();
+    const header = await authHeader('driver', { driverId: driver._id });
+    const id = jwt.decode(header.Authorization.split(' ')[1]).sub;
+    expect((await request(app).get(`/api/v1/drivers/${driver._id}`).set(header)).status).toBe(200);
+    await User.updateOne({ _id: id }, { $set: { driver: null } });
+    expect((await request(app).get(`/api/v1/drivers/${driver._id}`).set(header)).status).toBe(403);
   });
 });
 

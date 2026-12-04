@@ -180,3 +180,31 @@ describe('GET /cars/:id?includeHistory=true', () => {
     expect(res.status).toBe(403);
   });
 });
+
+describe('currentTrip visibility', () => {
+  it("a driver user sees currentTrip only on the car they hold; admin sees all", async () => {
+    const mine = await Car.create({
+      vin: `4HGCM82633A${String(100000 + seq++)}`,
+      registrationNumber: `AC-${1000 + seq++}`,
+      production: { make: 'Opel', model: 'Corsa', year: 2020 },
+      location: { coordinates: [27.5615, 53.9006] },
+      status: 'Reserved',
+      currentTrip: { driver: own._id },
+    });
+    const theirs = await Car.create({
+      vin: `4HGCM82633A${String(100000 + seq++)}`,
+      registrationNumber: `AC-${1000 + seq++}`,
+      production: { make: 'Opel', model: 'Corsa', year: 2020 },
+      location: { coordinates: [27.5615, 53.9006] },
+      status: 'Reserved',
+      currentTrip: { driver: other._id },
+    });
+    expect((await get(`/cars/${mine._id}`, asOwn)).body.currentTrip.driver).toBe(String(own._id));
+    expect((await get(`/cars/${theirs._id}`, asOwn)).body.currentTrip).toBeUndefined();
+    const list = await get('/cars?status=Reserved', asOwn);
+    const byId = new Map(list.body.items.map((c) => [c._id, c]));
+    expect(byId.get(String(mine._id)).currentTrip).toBeDefined();
+    expect(byId.get(String(theirs._id)).currentTrip).toBeUndefined();
+    expect((await get(`/cars/${theirs._id}`, asAdmin)).body.currentTrip.driver).toBe(String(other._id));
+  });
+});

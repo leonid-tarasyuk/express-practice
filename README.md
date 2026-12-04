@@ -184,6 +184,7 @@ Two clients can try to book the same car at the same moment, so the trip operati
 | release expired reservation | car + driver | transaction per car, the age condition is in the write filter |
 | delete history entry | trip + driver | transaction (delete + `tripsCount` decrement) |
 | delete car | car (trips read) | transaction: a trip completed concurrently writes the same car, so one side retries and sees the other |
+| delete driver | driver + users | transaction (delete + unlink the user) |
 | `start` | car (driver read only) | transaction: driver re-check + one conditional update pipeline |
 
 **Conditional updates.** Every write states the state it expects in its filter, for example the car update in `reserve` is `findOneAndUpdate({ _id, status: 'Free' }, ...)` and the driver claim is `findOneAndUpdate({ _id, activeCar: null }, ...)`. MongoDB checks the filter and applies the change as one atomic step on that document, so two concurrent reservations cannot both succeed: one matches, the other gets `null` and the service answers 409.
@@ -238,7 +239,8 @@ In Swagger UI, press **Authorize** and paste the token.
 - **Passwords**: at least 8 characters (at most 72 bytes, the bcrypt limit) with at least one letter and one digit. Stored as a bcrypt hash (cost 12, `bcryptjs`).
 - **Login** returns `{ token }`. A wrong password and an unknown email both return 401 `INVALID_CREDENTIALS` with the same message (an unknown email still costs one bcrypt compare, so timing does not reveal it).
 - **Rate limit**: `POST /auth/login` and `POST /auth/register` have their own stricter limit, `AUTH_RATE_LIMIT_MAX` (default 10) per IP per `RATE_LIMIT_WINDOW_MS`, then 429 `RATE_LIMITED`.
-- **Token**: send it as `Authorization: Bearer <token>` (the scheme name is case-insensitive). HS256, signed with `JWT_SECRET`, valid for `JWT_EXPIRES_IN` (default `1h`). Claims: `sub` (user id), `role`, `driverId`. A missing, malformed, wrongly signed or expired token is 401 `UNAUTHORIZED`. The middleware is stateless: role and driver come from the token, so a change made by an admin applies from the user's next login.
+- **Registration and email enumeration**: `POST /auth/register` answers 409 when the email is already registered, so a client can find out whether an address has an account. This is a deliberate trade-off: there is no email confirmation step, and a generic answer would leave a user who mistyped nothing to act on. The exposure is limited by `AUTH_RATE_LIMIT_MAX`. Login itself does not reveal whether an email exists (see above).
+- **Token**: send it as `Authorization: Bearer <token>` (the scheme name is case-insensitive). HS256, signed with `JWT_SECRET`, valid for `JWT_EXPIRES_IN` (default `1h`). Claims: `sub` (user id), `role`, `driverId`. A missing, malformed, wrongly signed or expired token is 401 `UNAUTHORIZED`. The token only proves who the caller is: on every request `authenticate` loads the user (`role`, `driver`) from the database, so a demotion, a driver link or unlink, or a deleted user (401 `User no longer exists`) takes effect immediately, not when the token expires. The cost is one indexed `_id` lookup per request.
 
 ### Roles
 
@@ -257,7 +259,7 @@ In Swagger UI, press **Authorize** and paste the token.
 - `POST /auth/register` always creates a `driver` user with no linked driver. A `role` (or any other extra field) in the body is rejected with 400.
 - An admin links a user to a driver with `PATCH /auth/users/:id` `{ "driverId": "..." }` (`null` unlinks; 404 if the driver does not exist, 409 if it is linked to another user). The same endpoint changes `role`.
 - A `driver` user may reserve only with their own `driverId` in the body. For cancel, start and complete (keyed by `carId`) the service compares the car's `currentTrip.driver` with the user's driver inside the trip transaction, and the write is conditional on it. A driver user without a linked driver gets 403 for every trip action and every driver-related read (`/drivers/...`, `GET /trips`).
-- Driver personal data (email, phone, date of birth, license number) and trip history are therefore visible only to admins and to the driver themself. The checks are the `authorizeActor` / `authorizeOwnDriver` middleware (`src/middleware/auth.js`) and, where they depend on the validated query (`GET /trips`, `includeHistory`), the controllers.
+- Driver personal data (email, phone, date of birth, license number) and trip history are therefore visible only to admins and to the driver themself. In car responses a `driver` user sees `currentTrip` only on the car they hold, so they cannot tell who has the other cars. The checks are the `authorizeActor` / `authorizeOwnDriver` middleware (`src/middleware/auth.js`) and, where they depend on the validated query (`GET /trips`, `includeHistory`), the controllers.
 
 ### First admin
 
@@ -300,7 +302,7 @@ Base path: `/api/v1`. All endpoints except register and login need a Bearer toke
 | PUT | `/cars/:id` | Replace client-managed fields; `production` is replaced as a whole (`currentTrip` is never touched) |
 | DELETE | `/cars/:id` | Delete (204). 409 if `Reserved` or `In Use`, or if the car has trip history (set `status` to `Unavailable` to retire it instead) |
 
-Note on `near`: results are ordered by distance (`$nearSphere`). MongoDB cannot count a `$nearSphere` query, so `total` is counted with `$geoWithin` over the same circle: it is the number of all cars within `maxDistance`, not just the current page. `make` and `model` match the whole value, ignoring case.
+Note on `near`: results are ordered by distance (`$nearSphere`). MongoDB cannot count a `$nearSphere` query, so `total` is counted with `$geoWithin` over the same circle: it is the number of all cars within `maxDistance`, not just the current page. `make` and `model` match the whole value, ignoring case. For a `driver` user, `currentTrip` is shown only on the car that driver holds.
 
 Mileage can never decrease through `PATCH`/`PUT`. Client bodies are validated with `.strict()`, so unknown fields and system-managed fields (`currentTrip`, `activeCar`, `tripsCount`) are rejected with 400. Query parameters are strict too: an unknown one (for example a misspelt filter) is a 400 rather than silently ignored.
 

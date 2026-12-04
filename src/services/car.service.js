@@ -11,7 +11,18 @@ const DEFAULT_MAX_DISTANCE = 5000; // metres
 // Radius MongoDB uses to turn $centerSphere radians into distance.
 const EARTH_RADIUS_M = 6378100;
 
-export async function listCars(q) {
+// viewer: null = sees everything (admin); { driverId } = sees currentTrip only on the car they hold,
+// so drivers cannot tell who reserved or drives the other cars, or since when.
+function forViewer(car, viewer) {
+  const json = typeof car.toJSON === 'function' ? car.toJSON() : car;
+  if (viewer && json.currentTrip) {
+    const holder = json.currentTrip.driver?._id ?? json.currentTrip.driver;
+    if (String(holder) !== viewer.driverId) delete json.currentTrip;
+  }
+  return json;
+}
+
+export async function listCars(q, { viewer = null } = {}) {
   const { page, limit, status, make, model, minFuel, minYear, maxYear, maxMileage, near, sort } = q;
   const maxDistance = q.maxDistance ?? DEFAULT_MAX_DISTANCE;
   const filter = {};
@@ -55,16 +66,16 @@ export async function listCars(q) {
   query = query.skip((page - 1) * limit).limit(limit);
 
   const [cars, total] = await Promise.all([query, count]);
-  return { items: cars, page, limit, total };
+  return { items: cars.map((c) => forViewer(c, viewer)), page, limit, total };
 }
 
 // includeHistory (admin only, checked by the controller) adds the populated currentTrip driver and
 // the `historyLimit` most recent completed trips; all of them are paged by GET /trips?carId=.
-export async function getCar(id, { includeHistory = false, historyLimit = 20 } = {}) {
+export async function getCar(id, { includeHistory = false, historyLimit = 20, viewer = null } = {}) {
   if (!includeHistory) {
     const car = await Car.findById(id);
     if (!car) throw new NotFoundError('Car', id);
-    return car;
+    return forViewer(car, viewer);
   }
 
   const car = await Car.findById(id).populate('currentTrip.driver', DRIVER_FIELDS);

@@ -8,6 +8,7 @@ import { ROLE } from '../domain/roles.js';
 import { ConflictError, InvalidCredentialsError, NotFoundError, UnauthorizedError } from '../utils/errors.js';
 
 export const JWT_ALGORITHM = 'HS256';
+const OBJECT_ID = /^[0-9a-f]{24}$/i;
 
 // Compared against when the email is unknown, so both failure paths cost one bcrypt compare
 // (no timing hint about which emails exist). Computed once, on first use.
@@ -31,10 +32,23 @@ export function verifyToken(token) {
   } catch (err) {
     throw new UnauthorizedError(err.name === 'TokenExpiredError' ? 'Token has expired' : 'Invalid token');
   }
-  if (typeof payload.sub !== 'string' || !Object.values(ROLE).includes(payload.role)) {
+  if (
+    typeof payload.sub !== 'string' ||
+    !OBJECT_ID.test(payload.sub) ||
+    !Object.values(ROLE).includes(payload.role)
+  ) {
     throw new UnauthorizedError('Invalid token');
   }
   return { id: payload.sub, role: payload.role, driverId: payload.driverId ?? null };
+}
+
+// The token proves who the caller is; what they may do is read from the database on every request,
+// so a demotion, a driver unlink or a deleted user takes effect at once, not at token expiry.
+export async function authenticateToken(token) {
+  const { id } = verifyToken(token);
+  const user = await User.findById(id).select('role driver').lean();
+  if (!user) throw new UnauthorizedError('User no longer exists');
+  return { id, role: user.role, driverId: user.driver ? String(user.driver) : null };
 }
 
 export async function register({ email, password }) {

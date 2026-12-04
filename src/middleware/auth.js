@@ -1,19 +1,14 @@
-import { verifyToken } from '../services/auth.service.js';
+import { authenticateToken } from '../services/auth.service.js';
 import { ForbiddenError, UnauthorizedError } from '../utils/errors.js';
 import { ROLE } from '../domain/roles.js';
 
-// Bearer token -> req.user = { id, role, driverId }. Missing or invalid token -> 401.
-// Stateless: role/driverId come from the token, so changes apply from the next login.
-export function authenticate(req, res, next) {
+// Bearer token -> req.user = { id, role, driverId }. Missing or invalid token, or a user that no
+// longer exists -> 401. Role and driver come from the user record, not from the token claims.
+export async function authenticate(req, res, next) {
   // The auth scheme name is case-insensitive (RFC 9110 section 11.1).
   const match = /^Bearer +(\S+)$/i.exec(req.get('authorization') ?? '');
-  if (!match) return next(new UnauthorizedError());
-  const token = match[1];
-  try {
-    req.user = verifyToken(token);
-  } catch (err) {
-    return next(err);
-  }
+  if (!match) throw new UnauthorizedError();
+  req.user = await authenticateToken(match[1]);
   next();
 }
 

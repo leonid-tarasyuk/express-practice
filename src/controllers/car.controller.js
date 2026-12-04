@@ -1,9 +1,10 @@
 import * as service from '../services/car.service.js';
 import { ROLE } from '../domain/roles.js';
+import { tripActor } from '../middleware/auth.js';
 import { ForbiddenError } from '../utils/errors.js';
 
 export async function list(req, res) {
-  res.json(await service.listCars(req.validated.query));
+  res.json(await service.listCars(req.validated.query, { viewer: tripActor(req.user) }));
 }
 
 export async function get(req, res) {
@@ -12,7 +13,9 @@ export async function get(req, res) {
   if (includeHistory && req.user.role !== ROLE.ADMIN) {
     throw new ForbiddenError('Only admins may include the trip history');
   }
-  res.json(await service.getCar(req.validated.params.id, { includeHistory, historyLimit }));
+  res.json(
+    await service.getCar(req.validated.params.id, { includeHistory, historyLimit, viewer: tripActor(req.user) }),
+  );
 }
 
 export async function create(req, res) {

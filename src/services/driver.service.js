@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { withTransaction } from '../config/db.js';
 import { Driver } from '../models/driver.model.js';
 import { User } from '../models/user.model.js';
 import { NotFoundError, ConflictError } from '../utils/errors.js';
@@ -51,16 +52,19 @@ export async function replaceDriver(id, data) {
   return driver;
 }
 
-// Conditional delete; on a miss, re-read to pick 404 (gone, e.g. deleted concurrently) vs 409.
+// Conditional delete and unlinking of the user, in one transaction: a user can never stay linked
+// to a driver that no longer exists. On a miss, re-read to pick 404 (gone) vs 409.
 export async function deleteDriver(id) {
-  const res = await Driver.deleteOne({ _id: id, activeCar: null });
-  if (res.deletedCount === 1) {
-    // A user linked to the deleted driver can no longer act as it.
-    await User.updateMany({ driver: id }, { $set: { driver: null } });
-    return;
-  }
-  const driver = await Driver.findById(id).select('activeCar');
-  if (!driver) throw new NotFoundError('Driver', id);
-  if (driver.activeCar) throw new ConflictError('Driver has an active reservation or trip');
-  throw new ConflictError('Driver was modified concurrently, retry');
+  await withTransaction(async (session) => {
+    const res = await Driver.deleteOne({ _id: id, activeCar: null }, { session });
+    if (res.deletedCount === 1) {
+      // A user linked to the deleted driver can no longer act as it.
+      await User.updateMany({ driver: id }, { $set: { driver: null } }, { session });
+      return;
+    }
+    const driver = await Driver.findById(id).select('activeCar').session(session);
+    if (!driver) throw new NotFoundError('Driver', id);
+    if (driver.activeCar) throw new ConflictError('Driver has an active reservation or trip');
+    throw new ConflictError('Driver was modified concurrently, retry');
+  });
 }
