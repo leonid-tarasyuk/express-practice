@@ -3,10 +3,19 @@ import { CAR_STATUSES, CAR_STATUS } from '../domain/carStatus.js';
 
 const { Schema } = mongoose;
 
+// Case-insensitive comparison for make/model filters; queries must pass the same collation
+// to use the index below.
+export const CASE_INSENSITIVE = Object.freeze({ locale: 'en', strength: 2 });
+
+// Letters, digits, spaces and hyphens, 2-15 characters, starting and ending with a letter or digit
+// (checked after upper-casing and trimming).
+export const REGISTRATION_NUMBER = /^[A-Z0-9][A-Z0-9 -]{0,13}[A-Z0-9]$/;
+export const VIN = /^[A-HJ-NPR-Z0-9]{17}$/;
+
 const productionSchema = new Schema(
   {
-    make: { type: String, required: true, trim: true },
-    model: { type: String, required: true, trim: true },
+    make: { type: String, required: true, trim: true, maxlength: 50 },
+    model: { type: String, required: true, trim: true, maxlength: 50 },
     year: {
       type: Number,
       required: true,
@@ -17,7 +26,7 @@ const productionSchema = new Schema(
         message: 'year must not be after next year',
       },
     },
-    color: { type: String, trim: true },
+    color: { type: String, trim: true, maxlength: 30 },
     manufacturedAt: { type: Date },
   },
   { _id: false },
@@ -43,7 +52,8 @@ const locationSchema = new Schema(
   { _id: false },
 );
 
-const currentRunSchema = new Schema(
+// The reservation or trip in progress. Completed trips live in the trips collection (Trip model).
+const currentTripSchema = new Schema(
   {
     driver: { type: Schema.Types.ObjectId, ref: 'Driver', required: true },
     reservedAt: { type: Date, default: Date.now },
@@ -54,75 +64,58 @@ const currentRunSchema = new Schema(
   { _id: false },
 );
 
-// Keeps _id: each completed trip is addressable.
-const tripSchema = new Schema({
-  driver: { type: Schema.Types.ObjectId, ref: 'Driver', required: true },
-  driverSnapshot: {
-    firstName: String,
-    lastName: String,
-    licenseNumber: String,
-  },
-  reservedAt: { type: Date },
-  startedAt: { type: Date, required: true },
-  endedAt: { type: Date, required: true },
-  startMileage: { type: Number, required: true },
-  endMileage: { type: Number, required: true },
-  startFuelLevel: { type: Number, required: true },
-  endFuelLevel: { type: Number, required: true },
-  distance: { type: Number },
-});
-
-// Does not run for $push via findOneAndUpdate: services must compute distance themselves.
-tripSchema.pre('validate', function tripValidate() {
-  if (this.startedAt && this.endedAt && this.endedAt < this.startedAt) {
-    this.invalidate('endedAt', 'endedAt must not be before startedAt');
-  }
-  if (typeof this.startMileage === 'number' && typeof this.endMileage === 'number') {
-    this.distance = this.endMileage - this.startMileage;
-  }
-});
-
 const carSchema = new Schema(
   {
     vin: {
       type: String,
       required: true,
+      trim: true,
       uppercase: true,
       unique: true,
-      match: [/^[A-HJ-NPR-Z0-9]{17}$/, 'Invalid VIN'],
+      match: [VIN, 'Invalid VIN'],
     },
-    registrationNumber: { type: String, required: true, uppercase: true, trim: true, unique: true },
+    registrationNumber: {
+      type: String,
+      required: true,
+      uppercase: true,
+      trim: true,
+      unique: true,
+      match: [REGISTRATION_NUMBER, 'Invalid registration number'],
+    },
     production: { type: productionSchema, required: true },
     status: { type: String, enum: CAR_STATUSES, default: CAR_STATUS.FREE },
     fuelLevel: { type: Number, min: 0, max: 100, default: 100 },
     mileage: { type: Number, min: 0, default: 0 },
     location: { type: locationSchema, required: true },
-    currentRun: { type: currentRunSchema, default: null },
-    history: { type: [tripSchema], default: [] },
+    currentTrip: { type: currentTripSchema, default: null },
   },
   { timestamps: true },
 );
 
 carSchema.index({ location: '2dsphere' });
 carSchema.index({ status: 1, fuelLevel: -1 });
-carSchema.index({ 'production.make': 1, 'production.model': 1 });
-carSchema.index({ 'currentRun.driver': 1 }, { sparse: true });
-carSchema.index({ 'history.driver': 1 });
+carSchema.index(
+  { 'production.make': 1, 'production.model': 1 },
+  { name: 'make_model_ci', collation: CASE_INSENSITIVE },
+);
+carSchema.index({ 'currentTrip.driver': 1 }, { sparse: true });
+// Default list order.
+carSchema.index({ createdAt: -1, _id: 1 });
 
 // Runs on save()/create() only. It does NOT run for findOneAndUpdate/updateOne,
-// so atomic updates must keep status and currentRun consistent themselves.
+// so atomic updates must keep status and currentTrip consistent themselves.
 carSchema.pre('save', function consistency() {
   const busy = [CAR_STATUS.RESERVED, CAR_STATUS.IN_USE].includes(this.status);
-  const hasRun = this.currentRun != null;
-  if (busy !== hasRun) {
+  const hasTrip = this.currentTrip != null;
+  if (busy !== hasTrip) {
     const err = new mongoose.Error.ValidationError(this);
     err.addError(
-      'currentRun',
+      'currentTrip',
       new mongoose.Error.ValidatorError({
-        path: 'currentRun',
+        path: 'currentTrip',
         message: busy
-          ? `currentRun is required when status is "${this.status}"`
-          : `currentRun must be empty when status is "${this.status}"`,
+          ? `currentTrip is required when status is "${this.status}"`
+          : `currentTrip must be empty when status is "${this.status}"`,
       }),
     );
     throw err;

@@ -9,10 +9,10 @@ import { mounts } from '../../src/routes/index.js';
 const app = createApp();
 
 describe('app skeleton', () => {
-  it('GET /health returns ok', async () => {
+  it('GET /health without a database connection -> 503', async () => {
     const res = await request(app).get('/health');
-    expect(res.status).toBe(200);
-    expect(res.body).toEqual({ status: 'ok' });
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ status: 'unavailable', db: 'down' });
   });
 
   it('unknown route returns 404 NOT_FOUND', async () => {
@@ -49,6 +49,17 @@ describe('app skeleton', () => {
     const bad = await preflight('http://evil.test');
     expect(bad.headers['access-control-allow-origin']).toBeUndefined();
   });
+
+  it('CORS allows only the API methods and headers', async () => {
+    const res = await request(app)
+      .options('/health')
+      .set('Origin', 'http://allowed.test')
+      .set('Access-Control-Request-Method', 'GET')
+      .set('Access-Control-Request-Headers', 'X-Custom, Content-Type');
+    expect(res.headers['access-control-allow-methods']).toBe('GET,POST,PUT,PATCH,DELETE');
+    // Fixed list, not an echo of the requested headers.
+    expect(res.headers['access-control-allow-headers']).toBe('Content-Type');
+  });
 });
 
 describe('test db helper', () => {
@@ -57,6 +68,12 @@ describe('test db helper', () => {
 
   it('connects mongoose to the in-memory replica set', () => {
     expect(mongoose.connection.readyState).toBe(1);
+  });
+
+  it('GET /health with the database connected -> 200', async () => {
+    const res = await request(app).get('/health');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ status: 'ok', db: 'up' });
   });
 
   it('assertReplicaSet passes against the replica set', async () => {
@@ -107,7 +124,7 @@ describe('API documentation', () => {
   it('declares the required tags, schemas and shared responses', async () => {
     const { body: spec } = await request(app).get('/api-docs.json');
     expect(spec.tags.map((t) => t.name).sort()).toEqual(['Cars', 'Drivers', 'Trips']);
-    for (const n of ['Car', 'CarCreate', 'CarUpdate', 'Production', 'GeoPoint', 'CurrentRun', 'Trip', 'Driver',
+    for (const n of ['Car', 'CarCreate', 'CarUpdate', 'Production', 'GeoPoint', 'CurrentTrip', 'Trip', 'Driver',
       'DriverCreate', 'DriverUpdate', 'ReservationRequest', 'CompleteTripRequest', 'Error']) {
       expect(spec.components.schemas[n], n).toBeDefined();
     }

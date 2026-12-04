@@ -5,8 +5,8 @@ export async function list(req, res) {
 }
 
 export async function get(req, res) {
-  const { includeHistory } = req.validated.query;
-  res.json(await service.getCar(req.validated.params.id, { includeHistory }));
+  const { includeHistory, historyLimit } = req.validated.query;
+  res.json(await service.getCar(req.validated.params.id, { includeHistory, historyLimit }));
 }
 
 export async function create(req, res) {

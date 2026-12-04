@@ -20,7 +20,19 @@ export async function list(req, res) {
   res.json(await service.listTrips(req.validated.query));
 }
 
+export async function get(req, res) {
+  res.json(await service.getTrip(req.validated.params.tripId));
+}
+
+export async function remove(req, res) {
+  await service.deleteTrip({ tripId: req.validated.params.tripId });
+  res.status(204).end();
+}
+
+// Deprecated route: the trip is addressed through its car.
 export async function removeHistory(req, res) {
-  await service.deleteHistoryEntry(req.validated.params);
+  res.set('Deprecation', 'true');
+  res.set('Link', `</api/v1/trips/${req.validated.params.tripId}>; rel="successor-version"`);
+  await service.deleteTrip(req.validated.params);
   res.status(204).end();
 }

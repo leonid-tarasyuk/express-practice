@@ -5,7 +5,13 @@ import config from '../config/env.js';
 
 export const securityHeaders = helmet();
 
-export const corsMiddleware = cors({ origin: config.corsOrigins });
+export const corsMiddleware = cors({
+  origin: config.corsOrigins,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+  allowedHeaders: ['Content-Type'],
+  // standardHeaders: true in createLimiter = draft-6 RateLimit-* headers.
+  exposedHeaders: ['RateLimit-Limit', 'RateLimit-Remaining', 'RateLimit-Reset', 'RateLimit-Policy', 'Retry-After'],
+});
 
 // Factory so tests can build a limiter with their own limits (the app's one is skipped in tests).
 export function createLimiter({ windowMs, max, skip = () => false }) {

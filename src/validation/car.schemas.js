@@ -1,20 +1,21 @@
 import { z } from 'zod';
 import { pagination } from './common.js';
 import { CAR_STATUSES, MANUAL_STATUSES } from '../domain/carStatus.js';
+import { REGISTRATION_NUMBER, VIN } from '../models/car.model.js';
 
 // Evaluated on every validation, not once at module load.
 const nextYear = () => new Date().getFullYear() + 1;
 
 const production = z
   .object({
-    make: z.string().trim().min(1),
-    model: z.string().trim().min(1),
+    make: z.string().trim().min(1).max(50),
+    model: z.string().trim().min(1).max(50),
     year: z
       .number()
       .int()
       .min(1990)
       .refine((y) => y <= nextYear(), { message: 'year must not be after next year' }),
-    color: z.string().trim().min(1).optional(),
+    color: z.string().trim().min(1).max(30).optional(),
     manufacturedAt: z.coerce.date().optional(),
   })
   .strict();
@@ -27,8 +28,12 @@ export const location = z
   .strict();
 
 const base = {
-  vin: z.string().trim().toUpperCase().regex(/^[A-HJ-NPR-Z0-9]{17}$/, 'Invalid VIN'),
-  registrationNumber: z.string().trim().min(1).toUpperCase(),
+  vin: z.string().trim().toUpperCase().regex(VIN, 'Invalid VIN'),
+  registrationNumber: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(REGISTRATION_NUMBER, 'Invalid registration number: 2-15 letters, digits, spaces or hyphens'),
   production,
   status: z.enum(CAR_STATUSES),
   fuelLevel: z.number().min(0).max(100),
@@ -36,7 +41,7 @@ const base = {
   location,
 };
 
-// .strict() rejects currentRun, history and unknown keys.
+// .strict() rejects currentTrip and unknown keys.
 export const createCarBody = z
   .object({
     ...base,
@@ -89,8 +94,8 @@ export const listCarsQuery = z
   .object({
     ...pagination,
     status: statusList.optional(),
-    make: z.string().trim().min(1).optional(),
-    model: z.string().trim().min(1).optional(),
+    make: z.string().trim().min(1).max(50).optional(),
+    model: z.string().trim().min(1).max(50).optional(),
     minFuel: z.coerce.number().min(0).max(100).optional(),
     minYear: z.coerce.number().int().optional(),
     maxYear: z.coerce.number().int().optional(),
@@ -100,6 +105,8 @@ export const listCarsQuery = z
     maxDistance: z.coerce.number().int().min(1).optional(),
     sort: z.enum(SORTS).optional(),
   })
+  // Unknown query parameters (e.g. a misspelt filter) are a 400, not silently ignored.
+  .strict()
   .superRefine((q, ctx) => {
     if (q.minYear !== undefined && q.maxYear !== undefined && q.minYear > q.maxYear) {
       ctx.addIssue({ code: 'custom', path: ['minYear'], message: 'minYear must not be greater than maxYear' });
@@ -109,4 +116,16 @@ export const listCarsQuery = z
     }
   });
 
-export const getCarQuery = z.object({ includeHistory: boolQuery.optional() });
+export const getCarQuery = z
+  .object({
+    includeHistory: boolQuery.optional(),
+    // How many of the most recent trips includeHistory returns (default 20, set by the service);
+    // all of them: GET /trips?carId=.
+    historyLimit: z.coerce.number().int().min(1).max(100).optional(),
+  })
+  .strict()
+  .superRefine((q, ctx) => {
+    if (q.historyLimit !== undefined && q.includeHistory !== true) {
+      ctx.addIssue({ code: 'custom', path: ['historyLimit'], message: 'historyLimit requires includeHistory=true' });
+    }
+  });

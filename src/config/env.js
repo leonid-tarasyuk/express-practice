@@ -9,6 +9,13 @@ export const envSchema = z.object({
   CORS_ORIGINS: z.string().min(1, 'CORS_ORIGINS is required'),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive(),
   RATE_LIMIT_MAX: z.coerce.number().int().positive(),
+  // Number of reverse proxies in front of the app (Express "trust proxy"): 0 = none, use the socket IP.
+  TRUST_PROXY: z.preprocess((v) => (v === '' ? undefined : v), z.coerce.number().int().min(0).default(0)),
+  // A reservation not started within this many minutes is released.
+  RESERVATION_TTL_MINUTES: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z.coerce.number().int().positive().default(30),
+  ),
   // morgan predefined format name
   LOG_LEVEL: z.enum(MORGAN_FORMATS).default('dev'),
 });
@@ -28,6 +35,8 @@ const config = {
   mongoUri: env.MONGO_URI,
   corsOrigins: env.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean),
   rateLimit: { windowMs: env.RATE_LIMIT_WINDOW_MS, max: env.RATE_LIMIT_MAX },
+  trustProxy: env.TRUST_PROXY,
+  reservationTtlMinutes: env.RESERVATION_TTL_MINUTES,
   logLevel: env.LOG_LEVEL,
 };
 

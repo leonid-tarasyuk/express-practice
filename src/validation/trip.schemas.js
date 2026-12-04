@@ -8,6 +8,8 @@ export const carIdParams = z.object({ carId: objectId });
 
 export const historyParams = z.object({ carId: objectId, tripId: objectId });
 
+export const tripIdParams = z.object({ tripId: objectId });
+
 export const completeBody = z
   .object({
     mileage: z.number().min(0),
@@ -34,6 +36,7 @@ export const listTripsQuery = z
     ...dateRange,
     ...pagination,
   })
+  .strict()
   .superRefine(checkRange);
 
-export const driverTripsQuery = z.object({ ...dateRange, ...pagination }).superRefine(checkRange);
+export const driverTripsQuery = z.object({ ...dateRange, ...pagination }).strict().superRefine(checkRange);
