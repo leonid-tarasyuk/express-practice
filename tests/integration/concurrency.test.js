@@ -61,11 +61,11 @@ describe('reservation concurrency', () => {
     const busy = await Driver.find({ activeCar: { $ne: null } });
     expect(busy).toHaveLength(1);
     expect(String(busy[0].activeCar)).toBe(String(car._id));
-    expect(String(busy[0]._id)).toBe(winner.body.currentRun.driver._id);
+    expect(String(busy[0]._id)).toBe(winner.body.currentTrip.driver._id);
 
     const fresh = await Car.findById(car._id);
     expect(fresh.status).toBe('Reserved');
-    expect(String(fresh.currentRun.driver)).toBe(String(busy[0]._id));
+    expect(String(fresh.currentTrip.driver)).toBe(String(busy[0]._id));
   });
 
   it('one driver reserving 5 cars in parallel -> exactly one 201, other cars stay Free', async () => {
@@ -81,10 +81,10 @@ describe('reservation concurrency', () => {
     for (const c of fresh) {
       if (String(c._id) === winnerId) {
         expect(c.status).toBe('Reserved');
-        expect(String(c.currentRun.driver)).toBe(String(driver._id));
+        expect(String(c.currentTrip.driver)).toBe(String(driver._id));
       } else {
         expect(c.status).toBe('Free');
-        expect(c.currentRun).toBeNull();
+        expect(c.currentTrip).toBeNull();
       }
     }
     expect(String((await Driver.findById(driver._id)).activeCar)).toBe(winnerId);
@@ -111,7 +111,7 @@ describe('reservation rollback', () => {
 
     const fresh = await Car.findById(car._id);
     expect(fresh.status).toBe('Free');
-    expect(fresh.currentRun).toBeNull();
+    expect(fresh.currentTrip).toBeNull();
     expect((await Driver.findById(driver._id)).activeCar).toBeNull();
   });
 });

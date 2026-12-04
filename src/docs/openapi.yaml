@@ -18,7 +18,11 @@ info:
     **Lists** are paginated and return `{ items, page, limit, total }`. An empty query parameter
     (e.g. `?minFuel=`) is treated as absent.
 
-    Besides the endpoints below, `GET /health` (outside `/api/v1`) returns `{ "status": "ok" }`.
+    Query parameters not listed for an operation are rejected (400 `VALIDATION_ERROR`), so a misspelt
+    filter is never silently ignored.
+
+    Besides the endpoints below, `GET /health` (outside `/api/v1`) returns `{ "status": "ok", "db": "up" }`,
+    or 503 `{ "status": "unavailable", "db": "down" }` while the MongoDB connection is down.
     Any other method/path returns 404 `NOT_FOUND` (`Route <METHOD> <path> not found`).
 
     **Dates** in requests (`dateOfBirth`, `licenseExpiresAt`, `production.manufacturedAt`, the `from`/`to`
@@ -35,6 +39,12 @@ info:
       anything driver-related without a linked driver are 403 `FORBIDDEN`.
 
     The role and linked driver are read from the token, so a change applies from the user's next login.
+
+    **Reservations** expire: one not started within `RESERVATION_TTL_MINUTES` (default 30) can no longer be
+    started (409) and is released automatically (the car goes back to `Free`, the driver is freed).
+
+    **Trip history** is stored in its own collection: completed trips are listed with `GET /trips`
+    (filter by `carId` or `driverId`), and `GET /cars/{id}?includeHistory=true` adds the most recent ones.
 servers:
   - url: /api/v1
 # Bearer JWT on every operation unless the operation sets `security: []`.
@@ -62,7 +72,7 @@ x-fixtures:
     fuelLevel: 80
     mileage: 12000
     location: { type: Point, coordinates: [27.5615, 53.9045] }
-    currentRun: null
+    currentTrip: null
     createdAt: '2026-01-10T09:00:00.000Z'
     updatedAt: '2026-01-10T09:00:00.000Z'
   carAfterTrip: &carAfterTrip
@@ -75,7 +85,7 @@ x-fixtures:
     fuelLevel: 71
     mileage: 12042.5
     location: { type: Point, coordinates: [27.57, 53.91] }
-    currentRun: null
+    currentTrip: null
     createdAt: '2026-01-10T09:00:00.000Z'
     updatedAt: '2026-01-11T09:00:00.000Z'
   carReserved: &carReserved
@@ -88,7 +98,7 @@ x-fixtures:
     fuelLevel: 80
     mileage: 12000
     location: { type: Point, coordinates: [27.5615, 53.9045] }
-    currentRun:
+    currentTrip:
       driver: { _id: 665f1c2e8a1b2c3d4e5f6a7c, id: 665f1c2e8a1b2c3d4e5f6a7c, firstName: Ivan, lastName: Petrov, licenseNumber: AB-123456 }
       reservedAt: '2026-01-11T08:00:00.000Z'
     createdAt: '2026-01-10T09:00:00.000Z'
@@ -103,7 +113,7 @@ x-fixtures:
     fuelLevel: 80
     mileage: 12000
     location: { type: Point, coordinates: [27.5615, 53.9045] }
-    currentRun:
+    currentTrip:
       driver: { _id: 665f1c2e8a1b2c3d4e5f6a7c, id: 665f1c2e8a1b2c3d4e5f6a7c, firstName: Ivan, lastName: Petrov, licenseNumber: AB-123456 }
       reservedAt: '2026-01-11T08:00:00.000Z'
       startedAt: '2026-01-11T08:10:00.000Z'
@@ -129,6 +139,7 @@ x-fixtures:
     updatedAt: '2026-01-10T09:00:00.000Z'
   trip: &trip
     _id: 665f1c2e8a1b2c3d4e5f6a7d
+    car: 665f1c2e8a1b2c3d4e5f6a7b
     driver: 665f1c2e8a1b2c3d4e5f6a7c
     driverSnapshot: { firstName: Ivan, lastName: Petrov, licenseNumber: AB-123456 }
     reservedAt: '2026-01-11T08:00:00.000Z'
@@ -139,10 +150,12 @@ x-fixtures:
     startFuelLevel: 80
     endFuelLevel: 71
     distance: 42.5
+    createdAt: '2026-01-11T09:00:00.000Z'
   tripListItem: &tripListItem
     tripId: 665f1c2e8a1b2c3d4e5f6a7d
     car: { _id: 665f1c2e8a1b2c3d4e5f6a7b, vin: 1HGCM82633A004352, registrationNumber: AB1234CD }
     driver: { _id: 665f1c2e8a1b2c3d4e5f6a7c, firstName: Ivan, lastName: Petrov, licenseNumber: AB-123456 }
+    reservedAt: '2026-01-11T08:00:00.000Z'
     startedAt: '2026-01-11T08:10:00.000Z'
     endedAt: '2026-01-11T09:00:00.000Z'
     startMileage: 12000
@@ -172,9 +185,9 @@ paths:
       tags: [Cars]
       summary: List cars
       description: |
-        Filterable, sortable, paginated list. The `history` array is never included here.
-        With `near`, results are ordered by distance (unless `sort` is given) and `total` is the size of
-        the returned page, not the total number of matches.
+        Filterable, sortable, paginated list. `make` and `model` match exactly, ignoring case.
+        With `near`, results are ordered by distance (unless `sort` is given); `total` is the number of
+        cars within `maxDistance`.
       operationId: listCars
       parameters:
         - $ref: '#/components/parameters/Page'
@@ -238,14 +251,16 @@ paths:
       tags: [Cars]
       summary: Get a car
       description: |
-        Without `includeHistory` the `history` field is omitted. With it, `history[].driver` and
-        `currentRun.driver` are populated with driver details. If a history entry's driver has since been
-        deleted, its `driver` stays the plain driver id and `driverSnapshot` still holds the name.
+        With `includeHistory=true` the response adds `tripHistory` (the `historyLimit` most recent completed
+        trips, newest first, in the `GET /trips` item format) and `tripHistoryTotal` (how many there are;
+        page through all of them with `GET /trips?carId=`), and `currentTrip.driver` is populated with driver
+        details. A deleted driver's trips keep the names recorded at completion.
         Any authenticated user may read a car; `includeHistory=true` is admin-only (403 for a `driver` user),
         because the history holds driver names and license numbers.
       operationId: getCar
       parameters:
         - $ref: '#/components/parameters/IncludeHistory'
+        - $ref: '#/components/parameters/HistoryLimit'
       responses:
         '200':
           description: The car.
@@ -265,7 +280,7 @@ paths:
       description: |
         At least one field is required. `production` may be partial. `mileage` cannot decrease (400).
         `status` can only be set to `Free`, `Unavailable` or `In Service` (400), and not while the car is
-        `Reserved` or `In Use` (409). `currentRun` and `history` cannot be sent.
+        `Reserved` or `In Use` (409). `currentTrip` cannot be sent.
       operationId: updateCar
       requestBody:
         required: true
@@ -294,7 +309,7 @@ paths:
         Replaces the client-managed fields. `vin`, `registrationNumber`, `production` and `location` are
         required, and `production` is replaced as a whole (an omitted `production.color` or
         `manufacturedAt` is dropped). Unlike on create, no defaults apply: an omitted `status`,
-        `fuelLevel` or `mileage` keeps its current value. `currentRun` and `history` are never touched.
+        `fuelLevel` or `mileage` keeps its current value. `currentTrip` is never touched.
         `mileage` cannot decrease and `status` rules are the same as for PATCH.
       operationId: replaceCar
       requestBody:
@@ -328,9 +343,8 @@ paths:
       tags: [Cars]
       summary: Delete a car
       description: |
-        A `Reserved` or `In Use` car cannot be deleted (409). A car with trip history cannot be deleted
-        either (409), because the history is stored inside the car: set its status to `Unavailable` to
-        retire it instead.
+        A `Reserved` or `In Use` car cannot be deleted (409). A car with completed trips cannot be deleted
+        either (409), because those trips reference it: set its status to `Unavailable` to retire it instead.
       operationId: deleteCar
       responses:
         '204': { description: Car deleted. }
@@ -591,7 +605,7 @@ paths:
             example: { carId: 665f1c2e8a1b2c3d4e5f6a7b, driverId: 665f1c2e8a1b2c3d4e5f6a7c }
       responses:
         '201':
-          description: Reservation created. Returns the car without `history`; `currentRun.driver` is populated.
+          description: Reservation created. Returns the car; `currentTrip.driver` is populated.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Car' }
@@ -616,7 +630,7 @@ paths:
       operationId: cancelReservation
       responses:
         '200':
-          description: Reservation cancelled. Returns the car (`currentRun` is `null`).
+          description: Reservation cancelled. Returns the car (`currentTrip` is `null`).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Car' }
@@ -629,6 +643,43 @@ paths:
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  /trips/{tripId}:
+    parameters:
+      - $ref: '#/components/parameters/TripIdPath'
+    get:
+      tags: [Trips]
+      summary: Get a completed trip
+      description: |
+        One completed trip, in the same format as the items of `GET /trips`. A `driver` user may read only
+        their own trips (403 otherwise).
+      operationId: getTrip
+      responses:
+        '200':
+          description: The trip.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TripListItem' }
+              example: *tripListItem
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [Trips]
+      summary: Delete a completed trip
+      description: Removes the trip and decrements that driver's `tripsCount` (never below 0), in one transaction. Admin only.
+      operationId: deleteTrip
+      responses:
+        '204': { description: Trip deleted. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
   /trips/{carId}/start:
     parameters:
       - $ref: '#/components/parameters/CarIdPath'
@@ -638,11 +689,12 @@ paths:
       description: |
         Moves the car `Reserved -> In Use` and records the start mileage, fuel level and time. 409 if the car
         is not `Reserved`, or if the reserving driver has been blocked or their license has expired since the
-        reservation (the car stays `Reserved`). A `driver` user may start only their own reservation (403 otherwise).
+        reservation, or if the reservation is older than `RESERVATION_TTL_MINUTES` (expired; the car stays
+        `Reserved` until it is released). A `driver` user may start only their own reservation (403 otherwise).
       operationId: startTrip
       responses:
         '200':
-          description: Trip started. Returns the car without `history`; `currentRun.driver` is populated.
+          description: Trip started. Returns the car; `currentTrip.driver` is populated.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Car' }
@@ -662,7 +714,7 @@ paths:
       tags: [Trips]
       summary: Complete a trip
       description: |
-        Moves the car `In Use -> Free`, stores the trip in the car history, updates mileage, fuel level and
+        Moves the car `In Use -> Free`, stores the completed trip in the trips collection, updates mileage, fuel level and
         (optionally) location, and increments the driver's `tripsCount`. 400 if `mileage` is below the trip
         start mileage or below the car's current mileage (mileage never decreases). 409 if the car is not `In Use`.
         A `driver` user may complete only their own trip (403 otherwise).
@@ -702,8 +754,12 @@ paths:
       - $ref: '#/components/parameters/TripIdPath'
     delete:
       tags: [Trips]
-      summary: Delete a history entry
-      description: Removes one completed trip from the car's history and decrements that driver's `tripsCount` (never below 0), in one transaction. Admin only.
+      summary: Delete a history entry (deprecated)
+      deprecated: true
+      description: |
+        Deprecated: use `DELETE /trips/{tripId}`. Kept for existing clients; the response carries
+        `Deprecation: true` and a `Link` header to the successor. Removes one completed trip of this car
+        (404 if the trip belongs to another car) and decrements that driver's `tripsCount`. Admin only.
       operationId: deleteHistoryEntry
       responses:
         '204': { description: History entry deleted. }
@@ -852,7 +908,7 @@ components:
       name: limit
       in: query
       description: Page size.
-      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      schema: { type: integer, minimum: 1, maximum: 100 }
     CarStatusFilter:
       name: status
       in: query
@@ -910,8 +966,13 @@ components:
     IncludeHistory:
       name: includeHistory
       in: query
-      description: Include the trip history (with populated drivers).
+      description: Admin only. Add `tripHistory` and `tripHistoryTotal`, and populate `currentTrip.driver`.
       schema: { type: string, enum: ['true', 'false'] }
+    HistoryLimit:
+      name: historyLimit
+      in: query
+      description: How many of the most recent trips `includeHistory` returns (default 20). Only with `includeHistory=true`, otherwise 400.
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
     Search:
       name: search
       in: query
@@ -1105,10 +1166,10 @@ components:
       additionalProperties: false
       required: [make, model, year]
       properties:
-        make: { type: string, minLength: 1, example: Toyota }
-        model: { type: string, minLength: 1, example: Corolla }
+        make: { type: string, minLength: 1, maxLength: 50, example: Toyota }
+        model: { type: string, minLength: 1, maxLength: 50, example: Corolla }
         year: { type: integer, minimum: 1990, description: Up to next calendar year., example: 2022 }
-        color: { type: string, minLength: 1, example: white }
+        color: { type: string, minLength: 1, maxLength: 30, example: white }
         manufacturedAt: { $ref: '#/components/schemas/DateInput' }
     DriverRef:
       type: object
@@ -1119,7 +1180,7 @@ components:
         firstName: { type: string }
         lastName: { type: string }
         licenseNumber: { type: string }
-    CurrentRun:
+    CurrentTrip:
       type: object
       nullable: true
       description: Active reservation or trip. `null` when the car is not `Reserved` or `In Use`.
@@ -1135,14 +1196,11 @@ components:
         startFuelLevel: { type: number }
     Trip:
       type: object
-      description: A completed trip stored in `car.history`.
+      description: A completed trip, stored in the trips collection.
       properties:
         _id: { $ref: '#/components/schemas/ObjectId' }
-        driver:
-          description: Driver id, or driver details when populated (`includeHistory`). Stays an id if the driver was deleted.
-          oneOf:
-            - $ref: '#/components/schemas/ObjectId'
-            - $ref: '#/components/schemas/DriverRef'
+        car: { $ref: '#/components/schemas/ObjectId' }
+        driver: { $ref: '#/components/schemas/ObjectId' }
         driverSnapshot:
           type: object
           description: Driver name and license at the time of the trip.
@@ -1158,6 +1216,7 @@ components:
         startFuelLevel: { type: number }
         endFuelLevel: { type: number }
         distance: { type: number, description: endMileage - startMileage }
+        createdAt: { type: string, format: date-time }
     TripListItem:
       type: object
       description: A completed trip as returned by the trip lists.
@@ -1176,6 +1235,7 @@ components:
             firstName: { type: string }
             lastName: { type: string }
             licenseNumber: { type: string }
+        reservedAt: { type: string, format: date-time }
         startedAt: { type: string, format: date-time }
         endedAt: { type: string, format: date-time }
         startMileage: { type: number }
@@ -1196,11 +1256,14 @@ components:
         fuelLevel: { type: number, minimum: 0, maximum: 100 }
         mileage: { type: number, minimum: 0 }
         location: { $ref: '#/components/schemas/GeoPoint' }
-        currentRun: { $ref: '#/components/schemas/CurrentRun' }
-        history:
+        currentTrip: { $ref: '#/components/schemas/CurrentTrip' }
+        tripHistory:
           type: array
-          description: Only returned by `GET /cars/{id}?includeHistory=true`.
-          items: { $ref: '#/components/schemas/Trip' }
+          description: Only with `includeHistory=true` (admin). The `historyLimit` most recent completed trips, newest first.
+          items: { $ref: '#/components/schemas/TripListItem' }
+        tripHistoryTotal:
+          type: integer
+          description: Only with `includeHistory=true`. Number of completed trips of this car.
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
     CarCreate:
@@ -1212,7 +1275,7 @@ components:
           type: string
           pattern: '^[A-HJ-NPR-Z0-9]{17}$'
           description: 17 characters, no I, O or Q. Lower case is upper-cased.
-        registrationNumber: { type: string, minLength: 1 }
+        registrationNumber: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9 -]{0,13}[A-Za-z0-9]$', description: 2-15 letters, digits, spaces or hyphens; trimmed and upper-cased. }
         production: { $ref: '#/components/schemas/Production' }
         status: { type: string, enum: [Free, Unavailable, In Service], default: Free, description: Defaults to `Free`. }
         fuelLevel: { type: number, minimum: 0, maximum: 100, default: 100, description: Defaults to 100. }
@@ -1228,7 +1291,7 @@ components:
           type: string
           pattern: '^[A-HJ-NPR-Z0-9]{17}$'
           description: 17 characters, no I, O or Q. Lower case is upper-cased.
-        registrationNumber: { type: string, minLength: 1 }
+        registrationNumber: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9 -]{0,13}[A-Za-z0-9]$', description: 2-15 letters, digits, spaces or hyphens; trimmed and upper-cased. }
         production: { $ref: '#/components/schemas/Production' }
         status: { type: string, enum: [Free, Unavailable, In Service], description: Omitted keeps the current status. }
         fuelLevel: { type: number, minimum: 0, maximum: 100, description: Omitted keeps the current value. }
@@ -1242,16 +1305,16 @@ components:
         vin:
           type: string
           pattern: '^[A-HJ-NPR-Z0-9]{17}$'
-        registrationNumber: { type: string, minLength: 1 }
+        registrationNumber: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9 -]{0,13}[A-Za-z0-9]$', description: 2-15 letters, digits, spaces or hyphens; trimmed and upper-cased. }
         production:
           type: object
           additionalProperties: false
           description: Any subset of the production fields.
           properties:
-            make: { type: string, minLength: 1 }
-            model: { type: string, minLength: 1 }
+            make: { type: string, minLength: 1, maxLength: 50 }
+            model: { type: string, minLength: 1, maxLength: 50 }
             year: { type: integer, minimum: 1990, description: Up to next calendar year. }
-            color: { type: string, minLength: 1 }
+            color: { type: string, minLength: 1, maxLength: 30 }
             manufacturedAt: { $ref: '#/components/schemas/DateInput' }
         status: { type: string, enum: [Free, Unavailable, In Service] }
         fuelLevel: { type: number, minimum: 0, maximum: 100 }

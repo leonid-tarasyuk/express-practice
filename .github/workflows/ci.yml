@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (Node ${{ matrix.node }}, Linux)
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # 22: the version of the Docker image; 24: the version tests were developed on.
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      # mongodb-memory-server downloads a MongoDB binary on first use (into node_modules/.cache);
+      # restored after npm ci, which recreates node_modules.
+      - uses: actions/cache@v4
+        with:
+          path: node_modules/.cache/mongodb-memory-server
+          key: mongodb-binaries-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npm test
+
+  docker-smoke:
+    name: docker compose up (smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create .env with random secrets
+        run: |
+          cp .env.example .env
+          sed -i "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" .env
+          sed -i "s/^MONGO_ROOT_PASSWORD=.*/MONGO_ROOT_PASSWORD=$(openssl rand -hex 16)/" .env
+          sed -i "s/^MONGO_APP_PASSWORD=.*/MONGO_APP_PASSWORD=$(openssl rand -hex 16)/" .env
+          sed -i "s/^ADMIN_EMAIL=.*/ADMIN_EMAIL=admin@example.com/" .env
+          sed -i "s/^ADMIN_PASSWORD=.*/ADMIN_PASSWORD=admin1234/" .env
+      # --wait: until both services are healthy (mongo: PRIMARY with auth; api: its /health).
+      - run: docker compose up --build --detach --wait --wait-timeout 240
+      - name: Health and an authenticated write through the API's own MongoDB user
+        run: |
+          curl -fsS http://localhost:3000/health
+          TOKEN=$(curl -fsS -X POST http://localhost:3000/api/v1/auth/login -H 'Content-Type: application/json' \
+            -d '{"email":"admin@example.com","password":"admin1234"}' | jq -r .token)
+          curl -fsS -X POST http://localhost:3000/api/v1/cars -H "Authorization: Bearer $TOKEN" \
+            -H 'Content-Type: application/json' \
+            -d '{"vin":"1HGCM82633A004352","registrationNumber":"AB1234CD","production":{"make":"Toyota","model":"Corolla","year":2022},"location":{"type":"Point","coordinates":[27.56,53.9]}}'
+      - name: The API container has no MongoDB root credentials
+        run: |
+          ! docker compose exec -T api env | grep -q MONGO_ROOT
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down -v

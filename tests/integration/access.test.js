@@ -5,6 +5,7 @@ import { createApp } from '../../src/app.js';
 import { Car } from '../../src/models/car.model.js';
 import { Driver } from '../../src/models/driver.model.js';
 import { User } from '../../src/models/user.model.js';
+import { Trip } from '../../src/models/trip.model.js';
 import { startDb, stopDb, clearDb } from '../setup/db.js';
 import { authHeader } from '../helpers/auth.js';
 
@@ -56,8 +57,8 @@ beforeEach(async () => {
     production: { make: 'Opel', model: 'Astra', year: 2019 },
     location: { coordinates: [27.5615, 53.9006] },
     mileage: 120,
-    history: [tripOf(own, 10), tripOf(other, 11), tripOf(own, 12)],
   });
+  await Trip.insertMany([tripOf(own, 10), tripOf(other, 11), tripOf(own, 12)].map((t) => ({ ...t, car: car._id })));
   [asOwn, asUnlinked, asAdmin] = await Promise.all([
     authHeader('driver', { driverId: own._id }),
     authHeader('driver'),
@@ -150,16 +151,28 @@ describe('GET /cars/:id?includeHistory=true', () => {
     expect(res.body.error.code).toBe('FORBIDDEN');
     const plain = await get(`/cars/${car._id}`, asOwn);
     expect(plain.status).toBe(200);
-    expect(plain.body.history).toBeUndefined();
+    expect(plain.body.tripHistory).toBeUndefined();
     expect((await get(`/cars/${car._id}?includeHistory=false`, asOwn)).status).toBe(200);
     expect((await get(`/cars/${car._id}`, asUnlinked)).status).toBe(200);
     expect((await get('/cars', asUnlinked)).status).toBe(200);
   });
 
-  it('admin may include the history', async () => {
+  it('admin may include the history, newest first, limited by historyLimit', async () => {
     const res = await get(`/cars/${car._id}?includeHistory=true`, asAdmin);
     expect(res.status).toBe(200);
-    expect(res.body.history).toHaveLength(3);
+    expect(res.body.tripHistory).toHaveLength(3);
+    expect(res.body.tripHistoryTotal).toBe(3);
+    expect(res.body.tripHistory[0].endedAt).toBe('2026-01-12T09:00:00.000Z');
+    const one = await get(`/cars/${car._id}?includeHistory=true&historyLimit=1`, asAdmin);
+    expect(one.body.tripHistory).toHaveLength(1);
+    expect(one.body.tripHistoryTotal).toBe(3);
+    expect((await get(`/cars/${car._id}?includeHistory=true&historyLimit=0`, asAdmin)).status).toBe(400);
+    // Without includeHistory the limit has no meaning: rejected rather than ignored.
+    for (const q of ['historyLimit=5', 'includeHistory=false&historyLimit=5']) {
+      const res = await get(`/cars/${car._id}?${q}`, asAdmin);
+      expect(res.status, q).toBe(400);
+      expect(res.body.error.details[0].path).toBe('query.historyLimit');
+    }
   });
 
   it('unknown car with includeHistory=true for a driver is still 403 (no existence probe)', async () => {

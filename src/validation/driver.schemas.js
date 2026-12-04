@@ -26,9 +26,11 @@ export const updateDriverBody = z
 
 const boolQuery = z.enum(['true', 'false']).transform((v) => v === 'true');
 
-export const listDriversQuery = z.object({
-  ...pagination,
-  search: z.string().trim().min(1).max(100).optional(),
-  isBlocked: boolQuery.optional(),
-  hasActiveTrip: boolQuery.optional(),
-});
+export const listDriversQuery = z
+  .object({
+    ...pagination,
+    search: z.string().trim().min(1).max(100).optional(),
+    isBlocked: boolQuery.optional(),
+    hasActiveTrip: boolQuery.optional(),
+  })
+  .strict();

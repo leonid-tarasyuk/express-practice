@@ -7,12 +7,12 @@ export async function list(req, res) {
 }
 
 export async function get(req, res) {
-  const { includeHistory } = req.validated.query;
-  // The history holds driver snapshots (names, license numbers): admin only.
+  const { includeHistory, historyLimit } = req.validated.query;
+  // The history holds driver names and license numbers: admin only.
   if (includeHistory && req.user.role !== ROLE.ADMIN) {
     throw new ForbiddenError('Only admins may include the trip history');
   }
-  res.json(await service.getCar(req.validated.params.id, { includeHistory }));
+  res.json(await service.getCar(req.validated.params.id, { includeHistory, historyLimit }));
 }
 
 export async function create(req, res) {

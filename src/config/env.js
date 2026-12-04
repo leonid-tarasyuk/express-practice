@@ -21,6 +21,13 @@ export const envSchema = z.object({
   RATE_LIMIT_MAX: z.coerce.number().int().positive(),
   // Stricter limit for POST /auth/login and /auth/register, same window.
   AUTH_RATE_LIMIT_MAX: z.preprocess((v) => (v === '' ? undefined : v), z.coerce.number().int().positive().default(10)),
+  // Number of reverse proxies in front of the app (Express "trust proxy"): 0 = none, use the socket IP.
+  TRUST_PROXY: z.preprocess((v) => (v === '' ? undefined : v), z.coerce.number().int().min(0).default(0)),
+  // A reservation not started within this many minutes is released.
+  RESERVATION_TTL_MINUTES: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z.coerce.number().int().positive().default(30),
+  ),
   // morgan predefined format name
   LOG_LEVEL: z.enum(MORGAN_FORMATS).default('dev'),
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
@@ -53,6 +60,8 @@ const config = {
   mongoUri: env.MONGO_URI,
   corsOrigins: env.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean),
   rateLimit: { windowMs: env.RATE_LIMIT_WINDOW_MS, max: env.RATE_LIMIT_MAX, authMax: env.AUTH_RATE_LIMIT_MAX },
+  trustProxy: env.TRUST_PROXY,
+  reservationTtlMinutes: env.RESERVATION_TTL_MINUTES,
   logLevel: env.LOG_LEVEL,
   jwt: { secret: env.JWT_SECRET, expiresIn: env.JWT_EXPIRES_IN },
   admin: env.ADMIN_EMAIL ? { email: env.ADMIN_EMAIL, password: env.ADMIN_PASSWORD } : null,
